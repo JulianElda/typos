@@ -139,12 +139,8 @@ func resolveSymlinks(path string) string {
 
 // isExecutableFile reports whether path is a regular file with an execute
 // bit. Windows carries no execute bit, so there the mode isn't consulted.
-//
-// path is Cleaned first only so gosec's taint analysis can see it sanitized
-// (G703): every caller already passes a clean path, but one of them derives
-// from PATH. Don't drop the call without re-running golangci-lint.
 func isExecutableFile(path string) bool {
-	info, err := os.Stat(filepath.Clean(path))
+	info, err := os.Stat(path) //nolint:gosec // G703: stat-ing PATH candidates is the point, and untrusted() has already vetted the dir
 	return err == nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode()&0o111 != 0)
 }
 

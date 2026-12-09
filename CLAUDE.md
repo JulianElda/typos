@@ -86,7 +86,7 @@ changed files are inferred. Two details matter here:
   `time.Now()` by a tick, so a file written right after `Begin` could
   otherwise look older than the call and be missed.
 - git is strictly read: `git --no-optional-locks status --porcelain=v1 -z
---untracked-files=all --no-renames --ignore-submodules=all` from the work
+  --untracked-files=all --no-renames --ignore-submodules=all` from the work
   tree root (found by walking up for `.git`, no extra git spawn). Without
   `--no-optional-locks`, `status` may take `index.lock` to refresh stat
   info and collide with Claude's own concurrent git commands — the same
