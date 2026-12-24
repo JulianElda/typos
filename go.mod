@@ -1,4 +1,4 @@
-module github.com/JulianElda/arche/packages/typos
+module github.com/JulianElda/typos
 
 go 1.26.5
 

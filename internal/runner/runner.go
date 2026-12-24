@@ -16,7 +16,7 @@ import (
 
 	"github.com/mattn/go-shellwords"
 
-	"github.com/JulianElda/arche/packages/typos/internal/nanostaged"
+	"github.com/JulianElda/typos/internal/nanostaged"
 )
 
 // Tokenize shell-word tokenizes a command string, e.g. `"oxlint --fix"` ->

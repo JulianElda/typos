@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JulianElda/arche/packages/typos/internal/changes"
-	"github.com/JulianElda/arche/packages/typos/internal/hook"
-	"github.com/JulianElda/arche/packages/typos/internal/nanostaged"
-	"github.com/JulianElda/arche/packages/typos/internal/runner"
+	"github.com/JulianElda/typos/internal/changes"
+	"github.com/JulianElda/typos/internal/hook"
+	"github.com/JulianElda/typos/internal/nanostaged"
+	"github.com/JulianElda/typos/internal/runner"
 )
 
 // commandTimeout bounds how long any single lint/format command may run.

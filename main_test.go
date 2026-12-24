@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulianElda/arche/packages/typos/internal/changes"
+	"github.com/JulianElda/typos/internal/changes"
 )
 
 func TestRun_BashWithoutPreToolUseIsNoOp(t *testing.T) {

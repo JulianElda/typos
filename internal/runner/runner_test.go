@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulianElda/arche/packages/typos/internal/nanostaged"
+	"github.com/JulianElda/typos/internal/nanostaged"
 )
 
 func TestTokenize(t *testing.T) {
