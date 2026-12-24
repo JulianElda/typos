@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// projectAConfig and projectBConfig are packages/typos/CLAUDE.md's example
+// projectAConfig and projectBConfig are CLAUDE.md's example
 // .nano-staged.json configs, verbatim.
 const projectAConfig = `{
   "**/*.{js,jsx,ts,tsx}": ["oxlint --fix", "oxfmt"],

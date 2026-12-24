@@ -2,8 +2,7 @@
 
 > In all things shewing thyself a pattern of good works.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](../../LICENSE)
-[![npm version](https://img.shields.io/npm/v/@julianelda/typos)](https://www.npmjs.com/package/@julianelda/typos)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Lint/format a single edited file — safe for Claude Code hooks, no git involved.
 
@@ -13,9 +12,44 @@ lint/format commands against a single file path, replicating
 execution semantics without any git staging — safe to call concurrently
 from a Claude Code `PostToolUse` hook.
 
+## Install
+
+With Nix, as a flake input of a NixOS or Home Manager config:
+
+```nix
+inputs.typos = {
+  url = "github:JulianElda/typos";
+  inputs.nixpkgs.follows = "nixpkgs";
+};
+
+# in home.packages or environment.systemPackages:
+inputs.typos.packages.${pkgs.stdenv.hostPlatform.system}.default
+```
+
+`nix flake update typos` and a rebuild move it to the latest commit. To try
+it without installing:
+
+```sh
+nix run github:JulianElda/typos -- doctor
+```
+
+Without Nix, with Go:
+
+```sh
+go install github.com/JulianElda/typos@latest
+```
+
+`typos --version` prints the commit it was built from. The commands in
+`.nano-staged.json` are not included: `oxlint`, `oxfmt` and the like still
+come from each repo's `node_modules`.
+
+nixpkgs has an unrelated `typos`, a spell checker whose binary has the same
+name, so don't install both.
+
 ## Usage
 
-Wired up as a Claude Code hook, in `.claude/settings.json`:
+Wired up as Claude Code hooks, once for every repo in
+`~/.claude/settings.json`. A repo without a `.nano-staged.json` is unaffected.
 
 ```json
 {
@@ -87,12 +121,6 @@ An example `.nano-staged.json`:
 by their own config, which is common here because `typos` often passes a
 single file. Without the flag, editing an ignored file blocks Claude on an
 error that isn't one.
-
-Every hook invocation pays the command's startup cost, so for the
-lowest overhead point `command` at the native binary rather than
-`bunx typos` — e.g. build it straight onto your `PATH` with
-`bun run --filter=@julianelda/typos build:local` (`~/.local/bin/typos`) and
-wire the hooks once in `~/.claude/settings.json` for every repo.
 
 Called directly, e.g. to try a config against one file:
 

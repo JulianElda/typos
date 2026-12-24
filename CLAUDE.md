@@ -1,6 +1,6 @@
 # typos — design brief & architecture
 
-This is the design reference for this package. "Current architecture" describes
+This is the design reference for typos. "Current architecture" describes
 how the code is organized today. The sections after it record the constraints it
 was built to and why; where they and the code differ, the code is current.
 
@@ -9,16 +9,14 @@ was built to and why; where they and the code differ, the code is current.
 Package layout:
 
 ```
-packages/typos/
-  main.go                    # entrypoint: wires everything below together
-  internal/
-    hook/hook.go              # PreToolUse/PostToolUse JSON payload parsing
-    changes/changes.go        # which files a Bash call changed (markers + read-only git status)
-    nanostaged/nanostaged.go  # .nano-staged.json discovery, parsing, glob matching
-    runner/runner.go          # tokenization, PATH resolution, command execution
-  bin/typos.js                # npm dispatcher: resolves + execs the platform binary
-  .goreleaser.yaml            # cross-compiles + copies binaries into npm/*/
-  npm/<platform>/             # per-platform optionalDependency packages
+main.go                     # entrypoint: wires everything below together
+internal/
+  hook/hook.go              # PreToolUse/PostToolUse JSON payload parsing
+  changes/changes.go        # which files a Bash call changed (markers + read-only git status)
+  nanostaged/nanostaged.go  # .nano-staged.json discovery, parsing, glob matching
+  runner/runner.go          # tokenization, PATH resolution, command execution
+flake.nix                   # the Nix package and the dev shell
+justfile                    # the development commands; `just ci` is what CI runs
 ```
 
 **`main.go`'s `run(r io.Reader, stderr io.Writer, configPathOverride string) int`**
@@ -111,9 +109,9 @@ changed files are inferred. Two details matter here:
   NixOS it lives under `/run/current-system/sw/bin`, a per-generation profile
   symlink no candidate names, and until the fallback landed the `Bash` and
   `Stop` paths were permanently inert there — silently, by the design below.
-  CI could not catch it (ubuntu runners have `/usr/bin/git`, the first
-  candidate); locally it showed up as four failing tests, `TestSince` plus
-  the three `TestRun_*` cases that go through `changes.Since`.
+  Tests run directly on an ubuntu runner can't catch it (`/usr/bin/git` is
+  the first candidate), but `nix build` can: its sandbox has no `/usr/bin`,
+  so the package's test run only finds git through `PATH`.
 
 - git found in no trusted place at all → `Since` errors → the Bash/Stop path
   no-ops. Both callers swallow the error deliberately: `bashChangedFiles`
@@ -169,31 +167,17 @@ development and are worth knowing about before touching this file:
   (set to the same per-command `timeout`) bounds this by forcibly closing
   the pipes after that grace period.
 
-**`bin/typos.js`**: maps `` `${process.platform}-${process.arch}` `` to the
-matching `@julianelda/typos-<platform>` package (`PLATFORM_PACKAGES`),
-resolves its binary via `require.resolve(pkg + "/package.json")`, and
-`spawnSync`s it with `stdio: "inherit"` (so the hook's stdin payload and
-stderr feedback both pass through unchanged) and propagates its exit code.
+**`versionString`** backs `typos --version`. A Nix build has no git history to
+read, so `flake.nix` passes the commit in with `-ldflags -X main.version=…`:
+`self.shortRev`, or `self.dirtyShortRev` for a modified tree. Every other build
+leaves `version` empty and falls back to the module version Go records.
+`debug.ReadBuildInfo` alone is not enough, because it has no commit in a Nix
+build.
 
-**`.goreleaser.yaml`**: one `builds` entry per platform (not a GOOS/GOARCH
-matrix) because npm's os/cpu naming (`x64`, `win32`) doesn't map cleanly
-from Go's (`amd64`, `windows`) — each build's `hooks.post` does a literal
-`cp {{ .Path }} npm/<platform>/typos[.exe]`. `package.json` has three build
-scripts: `build` (single-target goreleaser snapshot, fast — used by the
-generic CI `bun run build` step), `build:all` (all 5 targets — used only
-by the release publish job), and `build:local` (plain
-`go build -o ~/.local/bin/typos .` — the binary actually used day to day).
-
-**Publishing** (`.github/workflows/release-please.yml`): `typos` and its 5
-platform packages are version-linked in `release-please-config.json` and release
-together. A `plan` job compares every version in `.release-please-manifest.json`
-with the npm registry and lists the unpublished ones that already have a tag,
-split into typos-related and everything else. GitHub Actions matrix jobs each
-get an _isolated_ checkout, so the generic per-path `publish` matrix can't "build
-once in one job, publish the artifact from another." A dedicated `publish-typos`
-job does one checkout, runs `bun run build:all`, then publishes the platform
-packages _before_ the main package (whose `optionalDependencies` reference them
-by exact version).
+**`flake.nix`**: `packages.default` is a `buildGoModule` that runs the test
+suite in the sandbox. `vendorHash` has to change whenever `go.mod` or `go.sum`
+does; a stale one can go unnoticed on a machine that has the old modules in its
+store, but fails the `nix build` in CI, which prints the right hash.
 
 ## Why typos doesn't run nano-staged
 
@@ -284,16 +268,15 @@ that or these existing configs will break.
   bottleneck is the linter/formatter subprocess (`oxlint`/`oxfmt`, themselves
   Rust binaries) — the orchestrator's runtime overhead barely matters for
   total wall-clock, but since this hook blocks Claude Code after _every_ file
-  write, low fixed startup overhead is still worth having, and Go makes
-  cross-compilation for the platform-binary distribution trivial.
-- **Distribution**: public npm package, using the same pattern as
-  `esbuild`/`oxlint`/`biome` — a thin JS/shell dispatcher published as the
-  main package's `bin`, with the actual compiled binaries shipped as
-  per-platform `optionalDependencies` (targets: linux-x64, linux-arm64,
-  darwin-x64, darwin-arm64, windows-x64; windows-arm64 optional/low
-  priority). Must work both as an installed devDependency **and** via ad-hoc
-  `bunx <package>` invocation. `GoReleaser` is the intended toolchain for
-  cross-compiling + wiring up the platform-package publishing.
+  write, low fixed startup overhead is still worth having.
+- **Distribution**: a Nix package, installed once per machine and used by every
+  repo from `PATH`; `go install` is the way in without Nix. Repos don't declare
+  typos as a dependency, they only keep their `.nano-staged.json`. There are no
+  tags or releases: Nix pins a commit in `flake.lock`, and
+  `go install ...@latest` takes the latest commit on `master`. Until 1.2.0 typos
+  was an npm package in the `arche` monorepo, with a JS launcher and one package
+  per platform; starting it through `bunx` cost about 37 ms per hook, against
+  under 2 ms for the binary.
 - **Config format**: read `.nano-staged.json` verbatim, no new config shape.
   Since it's parsed from JSON (not a `.js`/`.ts` nano-staged config), the
   value per glob key can only be a string or array of strings — nano-staged's
@@ -353,45 +336,36 @@ Tests favor real execution over mocking: `internal/runner`'s tests write
 actual executable shell script fixtures to a `t.TempDir()` and run them
 through the real `Run`/`exec.Command` path (this is exactly how the two
 gotchas above were caught — they wouldn't have surfaced against a mock).
-Critical paths (the dispatcher, the `-c` flag) were also manually smoke-
-tested against the real compiled binary, not just via Go's test runner —
-worth doing again after any change to `main.go` or `bin/typos.js`.
+After a change to `main.go`, also try the compiled binary by hand: the tests
+call `run` and `doctor` directly and never go through `main`'s flag parsing.
 
-To verify the whole package after a change:
+To verify a change:
 
 ```sh
-cd packages/typos
-go build ./... && go vet ./... && gofmt -l . && go test ./... -race
-golangci-lint run   # .golangci.yml; also run by the root `bun run lint` fan-out
-bun run lint     # from the repo root — oxlint is no longer run per-package
-bun run --filter='@julianelda/typos' format -- --check
-bun run --filter='@julianelda/typos' build:all   # full 5-platform cross-compile
+just ci   # gofmt, go vet, golangci-lint, go test -race, nix build
 ```
 
-**Not yet done** (deliberately, not an oversight):
+`nix build` only sees files git knows about, so `git add` a new file first.
 
-- Everything under "Explicitly out of scope / deferred for v1" above.
+## Trying and installing a change
 
-**Local use** (dev setup is Linux-only, so no npm install or goreleaser in
-the loop): `build:local` puts the binary at `~/.local/bin/typos`, and each repo that
-wants it wires it in its own `.claude/settings.json` (not globally) for every
-hook event this tool handles — `SessionStart`, `PreToolUse` (`Bash`),
-`PostToolUse` (`Write|Edit|MultiEdit|Bash`), `PostToolUseFailure` (`Bash`),
-`Stop`, `SessionEnd` — see this repo's `.claude/settings.json`. Rerun `build:local` after changing the Go code; the npm/goreleaser
-distribution is kept but not what's used locally.
+`go run .` and `nix run .` run the working tree without installing it. The
+installed binary comes from the NixOS config and only changes there: push the
+commit, run `nix flake update typos` in the config, and rebuild. The rebuild
+asks for the sudo password, so it is always done by hand.
 
-## Repo conventions (see repo-root `AGENTS.md` for the full list)
+Don't build into `~/.local/bin`: it comes before the Nix profile on `PATH`, so a
+binary left there hides the installed one.
 
-- This monorepo uses `bun` workspaces (`packages/*`) with `release-please`
-  for versioning/publishing — no turborepo/nx, no changesets.
-- JS/TS packages extend the shared `@julianelda/lexis` oxlint/oxfmt presets;
-  this package's `oxlint.config.ts`/`oxfmt.config.ts` do the same for its
-  JS bits (the Go source itself isn't covered by these).
-- Root `build`/`check`/`test` scripts fan out via
-  `bun run --filter='*' <script>`; packages without a matching script are
-  silently skipped. `packages/typos`'s `test` script is `go test ./...`.
-- Root `lint`/`format` deliberately do **not** fan out for oxlint/oxfmt: both
-  run once from the repo root, since oxlint's `options.typeAware` is only
-  legal in a root config and both tools pick up each package's nested config
-  anyway. Root `lint` still fans out afterwards for `packages/domos`'s
-  `eslint .`, the one linter oxlint doesn't cover.
+The hooks belong in `~/.claude/settings.json`, once for the whole machine, for
+every event typos handles: `SessionStart`, `PreToolUse` (`Bash`), `PostToolUse`
+(`Write|Edit|MultiEdit|Bash`), `PostToolUseFailure` (`Bash`), `Stop` and
+`SessionEnd`. Claude Code reads a repo's own `.claude/settings.json` only from
+the directory it was started in, so hooks wired there are missing from sessions
+started in a subfolder.
+
+## Conventions
+
+- Single-line conventional-commit titles, no body apart from the attribution
+  trailers Claude Code appends. The branch is `master`.
+- A `//nolint` must name its linter and give a reason.

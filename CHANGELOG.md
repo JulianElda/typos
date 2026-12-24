@@ -1,5 +1,8 @@
 # Changelog
 
+This file ends at 1.2.0, the last version published to npm from
+[arche](https://github.com/JulianElda/arche). Later changes are in the git log.
+
 ## [1.2.0](https://github.com/JulianElda/arche/compare/typos-v1.1.0...typos-v1.2.0) (2026-09-20)
 
 
