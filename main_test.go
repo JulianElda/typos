@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -289,6 +290,32 @@ func TestRun_Stop_WithoutSessionStartIsNoOp(t *testing.T) {
 
 	if got := run(strings.NewReader(sessionPayload("Stop", repoRoot, false)), &bytes.Buffer{}, ""); got != 0 {
 		t.Errorf("Stop run() = %d, want 0", got)
+	}
+}
+
+func TestVersionString(t *testing.T) {
+	const pseudo = "v0.0.0-20261224170000-0123456789ab"
+	module := func(v string) *debug.BuildInfo {
+		return &debug.BuildInfo{Main: debug.Module{Version: v}}
+	}
+
+	tests := []struct {
+		name    string
+		stamped string
+		info    *debug.BuildInfo
+		want    string
+	}{
+		{"stamped commit wins", "abc1234", module("(devel)"), "abc1234"},
+		{"module version without a stamp", "", module(pseudo), pseudo},
+		{"no module version", "", module(""), "unknown"},
+		{"no build info", "", nil, "unknown"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := versionString(tt.stamped, tt.info); got != tt.want {
+				t.Errorf("versionString() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -26,11 +27,23 @@ const commandTimeout = 30 * time.Second
 // blocking feedback.
 const blockingFeedbackExitCode = 2
 
+// version is the commit a Nix build was made from, set by flake.nix with
+// -ldflags. Nix builds from a copy of the source without .git, so the Go
+// toolchain has nothing to stamp there; every other build leaves this empty.
+var version string
+
 func main() {
 	var configPath string
 	flag.StringVar(&configPath, "c", "", "path to .nano-staged.json (skips auto-discovery)")
 	flag.StringVar(&configPath, "config", "", "path to .nano-staged.json (skips auto-discovery)")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+
+	if *showVersion {
+		info, _ := debug.ReadBuildInfo()
+		fmt.Println("typos", versionString(version, info))
+		return
+	}
 
 	// Hook payloads arrive on stdin and never carry positional arguments,
 	// so a subcommand here can't collide with the hook path.
@@ -39,6 +52,20 @@ func main() {
 	}
 
 	os.Exit(run(os.Stdin, os.Stderr, configPath))
+}
+
+// versionString prefers the commit stamped by the Nix build, then the
+// module version Go records itself: a pseudo-version ending in the commit
+// for `go install ...@latest` and for `go build` in a checkout, "(devel)"
+// for `go run`.
+func versionString(stamped string, info *debug.BuildInfo) string {
+	if stamped != "" {
+		return stamped
+	}
+	if info == nil || info.Main.Version == "" {
+		return "unknown"
+	}
+	return info.Main.Version
 }
 
 // doctorFromCwd runs doctor against the process's working directory. main is
