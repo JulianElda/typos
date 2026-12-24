@@ -1,15 +1,12 @@
 # typos — design brief & architecture
 
-This is the authoritative design reference for this package. Implementation
-should follow it exactly unless the user says otherwise. Read "Current
-architecture" first for how the code is actually organized today; the
-"Goal"/"design decisions" sections below it are the original brief and
-rationale (still accurate — they describe what got built).
+This is the design reference for this package. "Current architecture" describes
+how the code is organized today. The sections after it record the constraints it
+was built to and why; where they and the code differ, the code is current.
 
 ## Current architecture
 
-All core hook logic is implemented and tested (see "Implementation status"
-at the bottom for exactly what's landed). Package layout:
+Package layout:
 
 ```
 packages/typos/
@@ -188,102 +185,26 @@ by the release publish job), and `build:local` (plain
 `go build -o ~/.local/bin/typos .` — the binary actually used day to day).
 
 **Publishing** (`.github/workflows/release-please.yml`): `typos` and its 5
-platform packages are version-linked in `release-please-config.json`
-(always released together) and always land together in
-`paths_released` — but GitHub Actions matrix jobs each get an _isolated_
-checkout, so a generic per-path matrix can't "build once in one job, publish
-the artifact from another." A `paths` job splits `paths_released` into
-typos-related vs. everything else (via `jq`); a dedicated `publish-typos`
-job does one checkout, runs `bun run build:all`, then publishes all 5
-platform packages _before_ the main package (whose `optionalDependencies`
-reference them by exact version).
+platform packages are version-linked in `release-please-config.json` and release
+together. A `plan` job compares every version in `.release-please-manifest.json`
+with the npm registry and lists the unpublished ones that already have a tag,
+split into typos-related and everything else. GitHub Actions matrix jobs each
+get an _isolated_ checkout, so the generic per-path `publish` matrix can't "build
+once in one job, publish the artifact from another." A dedicated `publish-typos`
+job does one checkout, runs `bun run build:all`, then publishes the platform
+packages _before_ the main package (whose `optionalDependencies` reference them
+by exact version).
 
-## Goal
+## Why typos doesn't run nano-staged
 
-Build a reusable, installable-via-npm package that replaces the hand-rolled
-`~/.claude/hooks/lint-edited-file.sh` Claude Code hook script. It should do the
-same job — lint/format the single file Claude just wrote/edited — but be a
-proper versioned package instead of a bespoke bash script living in dotfiles,
-so it can be installed the same way across every repo.
-
-## The problem that started this
-
-All repos use [nano-staged](https://github.com/usmanyunusov/nano-staged) as a
-git pre-commit hook (via `lefthook`) to lint/format staged files. Inspired by
-[this evilmartians article](https://evilmartians.com/chronicles/stop-writing-rules-in-agents-md-use-agent-hooks-and-nano-staged-instead),
-the same idea was extended to Claude Code itself: run the linter/formatter
-automatically after Claude edits a file, instead of writing style rules into
-AGENTS.md/CLAUDE.md and hoping the model follows them.
-
-The naive approach — literally invoking `nano-staged` from a Claude Code
-PostToolUse hook — has a critical, previously-hit bug: nano-staged operates by
-git-stashing unstaged changes, applying to the index, running commands, then
-restoring. Under concurrent invocations (Claude can fire multiple parallel
-Write/Edit tool calls), this stash/apply/restore sequence can race and
-**hard-reset the whole repo, silently discarding all unstaged changes**. This
-already happened once and is the reason a replacement was built rather than
-wiring nano-staged directly into the hook.
-
-The current stopgap, `lint-edited-file.sh`, mimics nano-staged's job but
-sidesteps the bug entirely by **never touching git** — it takes the single
-file path Claude just edited (from the hook's JSON payload) and runs the
-formatter/linter directly against that one file. No staging, no stash, no
-index manipulation, so there's nothing to race.
-
-## Current implementation (what's being replaced)
-
-`~/.claude/settings.json` hook wiring:
-
-```json
-"hooks": {
-  "PostToolUse": [
-    {
-      "matcher": "Write|Edit|MultiEdit|Bash",
-      "hooks": [
-        {
-          "type": "command",
-          "command": "~/.claude/hooks/lint-edited-file.sh"
-        }
-      ]
-    }
-  ]
-}
-```
-
-`~/.claude/hooks/lint-edited-file.sh` (full contents):
-
-```bash
-#!/usr/bin/env bash
-set -uo pipefail
-
-OXLINT_CONFIG=~/nano-staged-hook/oxlintrc.json
-OXFMT_CONFIG=~/nano-staged-hook/oxfmtrc.json
-
-payload="$(cat)"
-file_path="$(jq -r '.tool_input.file_path // empty' <<<"$payload")"
-
-# Bash tool calls have no single file_path — nothing safe to scope to here.
-# Full-repo consistency still gets checked by the Stop hook.
-[[ -z "$file_path" || ! -f "$file_path" ]] && exit 0
-
-case "$file_path" in
-  *.ts|*.tsx|*.js|*.jsx)
-    bunx oxfmt --write -c "$OXFMT_CONFIG" "$file_path" && bunx oxlint --fix -c "$OXLINT_CONFIG" "$file_path" ;;
-  *.css|*.html|*.json|*.yaml|*.yml|*.md)
-    bunx oxfmt --write -c "$OXFMT_CONFIG" "$file_path" ;;
-  *)
-    exit 0 ;;
-esac
-```
-
-Known limitations of this script (motivating the rewrite):
-
-- Extension-to-command dispatch is hardcoded in a bash `case`, not driven by
-  repo-specific config — every repo gets the exact same two rules regardless
-  of its own `.nano-staged.json`.
-- Config file paths (`OXLINT_CONFIG`/`OXFMT_CONFIG`) are hardcoded absolute
-  paths specific to this machine/user.
-- Depends on external `jq` being installed.
+Repos use [nano-staged](https://github.com/usmanyunusov/nano-staged) as a git
+pre-commit hook (via `lefthook`). Never invoke it from a Claude Code hook: it
+stashes unstaged changes, applies to the index, runs the commands, then restores.
+Claude can fire several Write/Edit calls in parallel, and under concurrent
+invocations that sequence can race and **hard-reset the whole repo, silently
+discarding all unstaged changes**. typos runs the same `.nano-staged.json`
+commands directly against the changed files and never writes to git, so there is
+nothing to race.
 
 ## Existing nano-staged setup (config format to preserve exactly)
 
@@ -384,8 +305,8 @@ that or these existing configs will break.
   global Claude Code hook (one static command across every repo) must work
   without needing a per-repo hardcoded path.
 - **Command execution semantics**: replicate nano-staged's exactly — shell-
-  word tokenize each command string, append the single edited file path as
-  the trailing arg, `spawn` directly with no shell (avoids injection, matches
+  word tokenize each command string, append the matched file paths as trailing
+  args, `spawn` directly with no shell (avoids injection, matches
   existing configs' assumptions). Multiple commands under one matched pattern
   run sequentially with bail-on-first-failure in that chain. If the file
   matches more than one pattern key, those groups run concurrently.
@@ -397,14 +318,12 @@ that or these existing configs will break.
   maps to Claude Code's exit-2 "blocking feedback" convention (stderr gets
   fed back into Claude's context) so Claude actually sees its own lint
   failures and can self-correct, rather than failing silently.
-- **Hook payload handling**: parse the full PostToolUse JSON from stdin using
-  Go's built-in `encoding/json` (no external `jq` dependency). Extract
-  `tool_input.file_path`. Supported tool matchers: `Write`, `Edit`,
-  `MultiEdit`. `Bash` calls and any payload without a resolvable file path
-  silently no-op (exit 0), matching the current script's behavior — this
-  also covers the "no matching glob pattern" and "no config file found"
-  cases, since the hook fires globally across every repo and must degrade
-  gracefully rather than error.
+- **Hook payload handling**: parse the hook JSON from stdin using Go's built-in
+  `encoding/json` (no external `jq` dependency). `Write`, `Edit` and `MultiEdit`
+  take `tool_input.file_path`; `Bash` and `Stop` infer the changed files (see
+  `internal/changes` above). A payload with no resolvable files, no matching
+  glob pattern or no config file silently no-ops (exit 0), since the hook must
+  degrade gracefully rather than error.
 - **Timeouts**: per-command timeout (each command in a sequential chain gets
   its own timeout window, not one shared budget for the whole chain).
 - **cwd for spawned commands**: same as nano-staged's `rootPath` behavior —
@@ -428,40 +347,7 @@ that or these existing configs will break.
   tool exists to prevent). Explicitly decided this is **not** something the
   tool needs to handle in v1.
 
-## Implementation status
-
-All "Design decisions already made" above are implemented and tested — this
-was built incrementally, one commit per concern, each left green
-(`go build`/`go vet`/`gofmt`/`go test -race`) before moving to the next:
-
-1. Hook payload parsing + gating on supported tools (`internal/hook`).
-2. `.nano-staged.json` discovery + parsing (`internal/nanostaged`).
-3. Glob matching against the discovered config (`internal/nanostaged`).
-4. Command tokenization + `node_modules/.bin` PATH resolution
-   (`internal/runner`).
-5. The concurrent-groups/sequential-commands execution engine
-   (`internal/runner`) — this is where the two gotchas documented under
-   "Current architecture" (`lookPath`, `cmd.WaitDelay`) were found and
-   fixed, caught by tests that actually spawn real subprocesses rather
-   than mocking `os/exec`.
-6. End-to-end wiring in `main.go`, mapping failures to exit code 2.
-7. The real `bin/typos.js` dispatcher (was a stub before this).
-8. `.goreleaser.yaml` → npm platform package wiring, plus restructuring
-   `release-please.yml`'s publish job (see "Publishing" above).
-9. The `-c`/`--config` override flag.
-10. `Bash` support (`internal/changes`): a `PreToolUse` marker plus
-    read-only `git status` after the call, files batched per pattern,
-    capped at 20 changed files. Added because in auto mode Claude often
-    edits via `sed -i`/heredocs, which the Write/Edit-only hook never saw.
-    Supersedes the "`Bash` calls silently no-op" v1 decision below (still
-    true outside a git work tree or without the PreToolUse hook wired up).
-11. `Stop` sweep (`sweep` in `main.go`): lints everything changed during
-    the session as a safety net for edits the per-tool hooks missed,
-    using `SessionStart`/`SessionEnd` to manage a per-session marker.
-12. A guarded `PATH` fallback in `findGit`, so the `Bash`/`Stop` paths
-    work where git isn't at a fixed location (NixOS), plus the `doctor`
-    subcommand to report what resolved — the hook path can't, since it
-    no-ops on purpose.
+## Tests
 
 Tests favor real execution over mocking: `internal/runner`'s tests write
 actual executable shell script fixtures to a `t.TempDir()` and run them
