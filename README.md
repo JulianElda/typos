@@ -71,6 +71,23 @@ looks at files changed since. `SessionEnd` cleans up the session's marker.
 No matching glob pattern or no config found at all is a silent no-op
 (exit 0).
 
+An example `.nano-staged.json`:
+
+```json
+{
+  "**/*.{js,jsx,ts,tsx}": [
+    "oxlint --fix --no-error-on-unmatched-pattern",
+    "oxfmt --no-error-on-unmatched-pattern"
+  ],
+  "**/*.{css,html,json,yaml,yml,md}": "oxfmt --no-error-on-unmatched-pattern"
+}
+```
+
+`oxlint` and `oxfmt` exit nonzero when every file they are given is ignored
+by their own config, which is common here because `typos` often passes a
+single file. Without the flag, editing an ignored file blocks Claude on an
+error that isn't one.
+
 Every hook invocation pays the command's startup cost, so for the
 lowest overhead point `command` at the native binary rather than
 `bunx typos` — e.g. build it straight onto your `PATH` with
