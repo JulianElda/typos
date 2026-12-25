@@ -306,7 +306,7 @@ func lint(files []string, stderr io.Writer, configPathOverride string) int {
 			continue
 		}
 
-		if failure := runner.Run(context.Background(), groups, repoRoot, commandTimeout); failure != nil {
+		for _, failure := range runner.Run(context.Background(), groups, repoRoot, commandTimeout) {
 			writeFailure(stderr, failure)
 			exitCode = blockingFeedbackExitCode
 		}
@@ -317,7 +317,8 @@ func lint(files []string, stderr io.Writer, configPathOverride string) int {
 // writeFailure reports a command failure the way Claude should see it:
 // which command ran, and whatever it printed (or, if it never got that
 // far, why). Output is combined stdout+stderr — some linters (oxlint
-// included) report diagnostics on stdout, not stderr.
+// included) report diagnostics on stdout, not stderr. The report always
+// ends in a newline, so the next one starts on its own line.
 func writeFailure(w io.Writer, f *runner.CommandFailure) {
 	_, _ = fmt.Fprintf(w, "typos: %q failed (pattern %s)\n", f.Command, f.Pattern)
 	if f.Err != nil {
@@ -325,5 +326,8 @@ func writeFailure(w io.Writer, f *runner.CommandFailure) {
 	}
 	if f.Output != "" {
 		_, _ = io.WriteString(w, f.Output)
+		if !strings.HasSuffix(f.Output, "\n") {
+			_, _ = io.WriteString(w, "\n")
+		}
 	}
 }

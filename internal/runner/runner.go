@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -85,10 +86,11 @@ type CommandFailure struct {
 // spawned command and as the starting point for locating the nearest
 // node_modules/.bin to prepend to PATH. Each command gets its own timeout.
 //
-// Run returns the first CommandFailure found, in matched-group order
-// (which is deterministic — sorted by pattern — even though the groups
-// themselves run concurrently), or nil if every group's chain succeeded.
-func Run(ctx context.Context, groups []nanostaged.MatchedGroup, repoRoot string, timeout time.Duration) *CommandFailure {
+// Run returns one CommandFailure per group whose chain failed, in
+// matched-group order (which is deterministic — sorted by pattern — even
+// though the groups themselves run concurrently). It is empty if every
+// group's chain succeeded.
+func Run(ctx context.Context, groups []nanostaged.MatchedGroup, repoRoot string, timeout time.Duration) []*CommandFailure {
 	binDir, _ := FindNodeModulesBin(repoRoot)
 	env := PrependPath(os.Environ(), binDir)
 
@@ -103,12 +105,7 @@ func Run(ctx context.Context, groups []nanostaged.MatchedGroup, repoRoot string,
 	}
 	wg.Wait()
 
-	for _, failure := range failures {
-		if failure != nil {
-			return failure
-		}
-	}
-	return nil
+	return slices.DeleteFunc(failures, func(f *CommandFailure) bool { return f == nil })
 }
 
 // runGroup runs one matched group's commands sequentially, stopping at

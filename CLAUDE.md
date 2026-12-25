@@ -50,7 +50,8 @@ inapplicable step:
    trailing args (one spawn per command, like nano-staged's
    `args.concat(files)`). `repoRoot` (the config file's directory) is used
    as both `cmd.Dir` and the base for `node_modules/.bin` PATH resolution.
-6. Any `*runner.CommandFailure` gets written to stderr and maps to exit
+6. Every `*runner.CommandFailure` (`Run` returns one per failing pattern, in
+   pattern order) gets written to stderr, and any of them maps to exit
    code 2 (`blockingFeedbackExitCode`) — Claude Code's PostToolUse
    "blocking feedback" convention, so Claude sees the real lint/format
    error and can self-correct.
@@ -149,7 +150,8 @@ groups doesn't matter since they run concurrently.
 
 **`internal/runner`**: `Tokenize` wraps `go-shellwords`; `Run` executes
 matched groups concurrently (one goroutine each) and, within a group,
-commands sequentially with bail-on-first-failure; each command gets its own
+commands sequentially with bail-on-first-failure, returning every failing
+group's failure rather than only the first; each command gets its own
 `context.WithTimeout`. Two non-obvious bugs were caught here during
 development and are worth knowing about before touching this file:
 

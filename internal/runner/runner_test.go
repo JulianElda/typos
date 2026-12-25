@@ -121,13 +121,23 @@ func writeScript(t *testing.T, dir, name, contents string) string {
 	return path
 }
 
+// onlyFailure returns the single failure in failures, failing the test if
+// there isn't exactly one.
+func onlyFailure(t *testing.T, failures []*CommandFailure) *CommandFailure {
+	t.Helper()
+	if len(failures) != 1 {
+		t.Fatalf("Run() returned %d failures, want 1", len(failures))
+	}
+	return failures[0]
+}
+
 func TestRun_AllCommandsSucceed(t *testing.T) {
 	repoRoot := t.TempDir()
 	ok := writeScript(t, repoRoot, "ok.sh", "exit 0\n")
 	groups := []nanostaged.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{ok}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
 
-	if failure := Run(context.Background(), groups, repoRoot, time.Second); failure != nil {
-		t.Errorf("Run() = %#v, want nil", failure)
+	if failures := Run(context.Background(), groups, repoRoot, time.Second); len(failures) != 0 {
+		t.Errorf("Run() = %#v, want no failures", failures)
 	}
 }
 
@@ -136,10 +146,7 @@ func TestRun_CapturesExitCodeAndStderrOutput(t *testing.T) {
 	failing := writeScript(t, repoRoot, "fail.sh", "echo boom >&2\nexit 3\n")
 	groups := []nanostaged.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{failing}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
 
-	failure := Run(context.Background(), groups, repoRoot, time.Second)
-	if failure == nil {
-		t.Fatal("Run() = nil, want a failure")
-	}
+	failure := onlyFailure(t, Run(context.Background(), groups, repoRoot, time.Second))
 	if failure.ExitCode != 3 {
 		t.Errorf("ExitCode = %d, want 3", failure.ExitCode)
 	}
@@ -159,10 +166,7 @@ func TestRun_CapturesStdoutOutput(t *testing.T) {
 	failing := writeScript(t, repoRoot, "fail.sh", "echo diagnostic-on-stdout\nexit 1\n")
 	groups := []nanostaged.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{failing}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
 
-	failure := Run(context.Background(), groups, repoRoot, time.Second)
-	if failure == nil {
-		t.Fatal("Run() = nil, want a failure")
-	}
+	failure := onlyFailure(t, Run(context.Background(), groups, repoRoot, time.Second))
 	if !strings.Contains(failure.Output, "diagnostic-on-stdout") {
 		t.Errorf("Output = %q, want it to contain %q", failure.Output, "diagnostic-on-stdout")
 	}
@@ -175,15 +179,34 @@ func TestRun_BailsOnFirstFailureWithinGroup(t *testing.T) {
 	second := writeScript(t, repoRoot, "second.sh", "touch "+marker+"\n")
 	groups := []nanostaged.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{failing, second}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
 
-	failure := Run(context.Background(), groups, repoRoot, time.Second)
-	if failure == nil {
-		t.Fatal("Run() = nil, want a failure")
-	}
+	failure := onlyFailure(t, Run(context.Background(), groups, repoRoot, time.Second))
 	if failure.Command != failing {
 		t.Errorf("Command = %q, want %q (the first, failing command)", failure.Command, failing)
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("the second command ran despite the first one failing")
+	}
+}
+
+func TestRun_ReturnsEveryGroupsFailureInOrder(t *testing.T) {
+	repoRoot := t.TempDir()
+	ok := writeScript(t, repoRoot, "ok.sh", "exit 0\n")
+	// The first group finishes last, so order can't come from completion.
+	slowFail := writeScript(t, repoRoot, "slow-fail.sh", "sleep 0.1\nexit 1\n")
+	fail := writeScript(t, repoRoot, "fail.sh", "exit 1\n")
+	files := []string{filepath.Join(repoRoot, "a.ts")}
+	groups := []nanostaged.MatchedGroup{
+		{Pattern: "a", Commands: []string{slowFail}, Files: files},
+		{Pattern: "b", Commands: []string{ok}, Files: files},
+		{Pattern: "c", Commands: []string{fail}, Files: files},
+	}
+
+	var got []string
+	for _, failure := range Run(context.Background(), groups, repoRoot, time.Second) {
+		got = append(got, failure.Pattern)
+	}
+	if want := []string{"a", "c"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("failed patterns = %q, want %q", got, want)
 	}
 }
 
@@ -196,8 +219,8 @@ func TestRun_GroupsRunConcurrently(t *testing.T) {
 	}
 
 	start := time.Now()
-	if failure := Run(context.Background(), groups, repoRoot, time.Second); failure != nil {
-		t.Fatalf("Run() = %#v, want nil", failure)
+	if failures := Run(context.Background(), groups, repoRoot, time.Second); len(failures) != 0 {
+		t.Fatalf("Run() = %#v, want no failures", failures)
 	}
 	if elapsed := time.Since(start); elapsed > 350*time.Millisecond {
 		t.Errorf("Run() took %s, want well under 400ms (two 200ms groups should overlap, not stack)", elapsed)
@@ -211,8 +234,8 @@ func TestRun_AppendsFilesAsTrailingArgsUnderRepoRootCwd(t *testing.T) {
 	b := filepath.Join(repoRoot, "b.ts")
 	groups := []nanostaged.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{echoArgs + " --fix"}, Files: []string{a, b}}}
 
-	if failure := Run(context.Background(), groups, repoRoot, time.Second); failure != nil {
-		t.Fatalf("Run() = %#v, want nil", failure)
+	if failures := Run(context.Background(), groups, repoRoot, time.Second); len(failures) != 0 {
+		t.Fatalf("Run() = %#v, want no failures", failures)
 	}
 
 	got, err := os.ReadFile(filepath.Join(repoRoot, "out.txt"))
@@ -233,8 +256,8 @@ func TestRun_PrependsNodeModulesBinToPATH(t *testing.T) {
 	writeScript(t, binDir, "fakelint", "exit 0\n")
 	groups := []nanostaged.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{"fakelint"}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
 
-	if failure := Run(context.Background(), groups, repoRoot, time.Second); failure != nil {
-		t.Errorf("Run() = %#v, want nil (fakelint should resolve via the prepended PATH)", failure)
+	if failures := Run(context.Background(), groups, repoRoot, time.Second); len(failures) != 0 {
+		t.Errorf("Run() = %#v, want no failures (fakelint should resolve via the prepended PATH)", failures)
 	}
 }
 
@@ -243,8 +266,5 @@ func TestRun_TimeoutAbortsTheCommand(t *testing.T) {
 	slow := writeScript(t, repoRoot, "slow.sh", "sleep 1\n")
 	groups := []nanostaged.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{slow}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
 
-	failure := Run(context.Background(), groups, repoRoot, 50*time.Millisecond)
-	if failure == nil {
-		t.Fatal("Run() = nil, want a failure from the timeout")
-	}
+	onlyFailure(t, Run(context.Background(), groups, repoRoot, 50*time.Millisecond))
 }

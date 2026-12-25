@@ -195,6 +195,33 @@ func TestRun_Bash_LintsFilesChangedDuringTheCall(t *testing.T) {
 	}
 }
 
+func TestRun_Bash_ReportsEveryFailingPattern(t *testing.T) {
+	isolateMarkers(t)
+	repoRoot := newGitRepo(t)
+	scripts := t.TempDir()
+	// No trailing newline on the first, so this also covers the second
+	// report starting on its own line.
+	failA := writeScript(t, scripts, "fail-a.sh", "printf FAIL-A\nexit 1\n")
+	failB := writeScript(t, scripts, "fail-b.sh", "echo FAIL-B\nexit 1\n")
+	writeConfigFile(t, repoRoot, `{"**/*.a": "`+failA+`", "**/*.b": "`+failB+`"}`)
+
+	run(strings.NewReader(bashPayload("PreToolUse", "toolu_1", repoRoot)), &bytes.Buffer{}, "")
+	for _, name := range []string{"x.a", "x.b"} {
+		if err := os.WriteFile(filepath.Join(repoRoot, name), []byte("x"), 0o644); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+	}
+
+	var stderr bytes.Buffer
+	if got := run(strings.NewReader(bashPayload("PostToolUse", "toolu_1", repoRoot)), &stderr, ""); got != 2 {
+		t.Fatalf("PostToolUse run() = %d, want 2; stderr = %s", got, stderr.String())
+	}
+	want := fmt.Sprintf("typos: %q failed (pattern **/*.a)\nFAIL-A\ntypos: %q failed (pattern **/*.b)\nFAIL-B\n", failA, failB)
+	if stderr.String() != want {
+		t.Errorf("stderr = %q, want %q", stderr.String(), want)
+	}
+}
+
 func TestRun_Bash_TooManyChangedFilesIsSkipped(t *testing.T) {
 	isolateMarkers(t)
 	repoRoot := newGitRepo(t)
