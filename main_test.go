@@ -320,6 +320,42 @@ func TestRun_Stop_WithoutSessionStartIsNoOp(t *testing.T) {
 	}
 }
 
+func TestRun_SessionStart_RemovesStaleMarkers(t *testing.T) {
+	isolateMarkers(t)
+	dir, err := changes.MarkerDir()
+	if err != nil {
+		t.Fatalf("MarkerDir() error = %v", err)
+	}
+	current := sessionMarkerID(testSessionID)
+	stale := time.Now().Add(-staleMarkerAge - time.Hour)
+	for _, id := range []string{"toolu_stale", "toolu_recent", current} {
+		if err := changes.Begin(dir, id); err != nil {
+			t.Fatalf("Begin(%q) error = %v", id, err)
+		}
+		if id == "toolu_recent" {
+			continue
+		}
+		if err := os.Chtimes(filepath.Join(dir, id), stale, stale); err != nil {
+			t.Fatalf("Chtimes() error = %v", err)
+		}
+	}
+
+	// A resumed session: its own marker exists already and is just as old.
+	if got := run(strings.NewReader(sessionPayload("SessionStart", t.TempDir(), false)), &bytes.Buffer{}, ""); got != 0 {
+		t.Errorf("SessionStart run() = %d, want 0", got)
+	}
+
+	if _, ok := changes.Peek(dir, "toolu_stale"); ok {
+		t.Error("the stale marker is still there, want it removed")
+	}
+	if _, ok := changes.Peek(dir, "toolu_recent"); !ok {
+		t.Error("the recent marker is gone, want it kept")
+	}
+	if start, ok := changes.Peek(dir, current); !ok || !start.Equal(stale) {
+		t.Errorf("Peek(current session) = %v, %v; want %v, true", start, ok, stale)
+	}
+}
+
 func TestVersionString(t *testing.T) {
 	const pseudo = "v0.0.0-20261224170000-0123456789ab"
 	module := func(v string) *debug.BuildInfo {

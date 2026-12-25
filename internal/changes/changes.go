@@ -244,6 +244,30 @@ func Rename(dir, from, to string) error {
 	return os.Rename(filepath.Join(dir, from), filepath.Join(dir, to))
 }
 
+// RemoveStale deletes the markers in dir that are older than maxAge, except
+// the one for keep. A marker outlives its window when the hook that should
+// remove it never fires. It's best effort: whatever can't be read or removed
+// is left for the next call. Only regular files named like a marker are
+// touched.
+func RemoveStale(dir string, maxAge time.Duration, keep string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	// Unlike Since, a coarse kernel clock doesn't matter at this scale.
+	cutoff := time.Now().Add(-maxAge)
+	for _, entry := range entries {
+		if entry.Name() == keep || !validID(entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, entry.Name()))
+	}
+}
+
 // Since returns the absolute paths of regular files in the git work tree
 // containing dir that git reports as changed (modified, added or
 // untracked-but-not-ignored) and whose mtime is at or after start — so

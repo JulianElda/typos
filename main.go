@@ -139,6 +139,12 @@ func reportLine(w io.Writer, label, value string) {
 // files would stall Claude after that one call.
 const maxBashChangedFiles = 20
 
+// staleMarkerAge is how old a marker must be before SessionStart treats it
+// as left behind. It's far longer than any tool call, but another session
+// left open this long without a clean sweep loses its marker, and with it
+// one sweep.
+const staleMarkerAge = 7 * 24 * time.Hour
+
 // run reads a tool hook payload from r, lints/formats the file(s) it
 // changed against their repo's .nano-staged.json if applicable, and
 // returns the process exit code. A failing command's output is written to
@@ -173,7 +179,10 @@ func run(r io.Reader, stderr io.Writer, configPathOverride string) int {
 		}
 		return 0
 	case hook.SessionStart:
-		_ = changes.BeginOnce(markerDir, sessionMarkerID(payload.SessionID))
+		session := sessionMarkerID(payload.SessionID)
+		_ = changes.BeginOnce(markerDir, session)
+		// A resumed session's own marker can be old and still in use.
+		changes.RemoveStale(markerDir, staleMarkerAge, session)
 		return 0
 	case hook.SessionEnd:
 		changes.End(markerDir, sessionMarkerID(payload.SessionID))

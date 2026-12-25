@@ -93,6 +93,38 @@ func TestRename_MovesStartTime(t *testing.T) {
 	}
 }
 
+func TestRemoveStale(t *testing.T) {
+	dir := t.TempDir()
+	const maxAge = time.Hour
+	old := time.Now().Add(-2 * maxAge)
+	for _, name := range []string{"toolu_old", "session-old", "session-current", "not.a.marker"} {
+		writeFile(t, filepath.Join(dir, name), "")
+		if err := os.Chtimes(filepath.Join(dir, name), old, old); err != nil {
+			t.Fatalf("Chtimes() error = %v", err)
+		}
+	}
+	writeFile(t, filepath.Join(dir, "toolu_recent"), "")
+
+	RemoveStale(dir, maxAge, "session-current")
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir() error = %v", err)
+	}
+	var got []string
+	for _, entry := range entries {
+		got = append(got, entry.Name())
+	}
+	want := []string{"not.a.marker", "session-current", "toolu_recent"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("left after RemoveStale() = %q, want %q", got, want)
+	}
+}
+
+func TestRemoveStale_MissingDirIsNoOp(t *testing.T) {
+	RemoveStale(filepath.Join(t.TempDir(), "missing"), time.Hour, "")
+}
+
 func TestSince(t *testing.T) {
 	root := t.TempDir()
 	git(t, root, "init", "-q")

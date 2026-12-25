@@ -28,7 +28,10 @@ inapplicable step:
    - `PreToolUse`: for `Bash`, `changes.Begin` drops a marker file keyed
      by `tool_use_id`; exit 0.
    - `SessionStart`: `changes.BeginOnce` drops a `session-<session_id>`
-     marker, keeping an existing one (resume/compact); exit 0.
+     marker, keeping an existing one (resume/compact), then
+     `changes.RemoveStale` deletes every other marker older than
+     `staleMarkerAge` (7 days), left by calls whose Post hook never fired;
+     exit 0.
    - `SessionEnd`: remove the session's markers; exit 0.
    - `Stop`: `sweep` — see below.
 3. Work out the file list:
@@ -136,8 +139,12 @@ from yours, so files you edit mid-session get linted too.
 Known, accepted gaps: overlapping parallel tool calls can attribute each
 other's edits (worst case a file is linted twice); `mv` preserves mtime so
 moved files aren't picked up; edits outside the `cwd`'s work tree aren't
-seen; markers for calls whose Post hook never fires are left behind in
-`~/.cache/typos` (empty files) — the per-user cache dir (`os.UserCacheDir`), not the shared temp dir, where another local user could pre-create a predictable `/tmp/typos` (Sonar go:S5445).
+seen; a session open for more than 7 days without a clean sweep can lose its
+marker when another session starts, which skips one sweep.
+
+Markers live in `~/.cache/typos`, under the per-user cache dir
+(`os.UserCacheDir`) and not the shared temp dir, where another local user could
+pre-create a predictable `/tmp/typos` (Sonar go:S5445).
 
 **`internal/nanostaged`**: `Config` is `map[string][]string` (pattern →
 commands, both `"cmd"` and `["cmd1","cmd2"]` config shapes normalized to the
