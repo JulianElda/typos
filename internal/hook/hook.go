@@ -6,13 +6,15 @@ import (
 	"io"
 )
 
-// hook_event_name values this tool handles besides PostToolUse and
-// PostToolUseFailure, which share the default path.
+// hook_event_name values this tool handles. PostToolUse and
+// PostToolUseFailure share run's default path.
 const (
-	PreToolUse   = "PreToolUse"   // before a tool runs
-	SessionStart = "SessionStart" // session started, resumed, cleared or compacted
-	SessionEnd   = "SessionEnd"   // session ended
-	Stop         = "Stop"         // Claude is about to end its turn
+	PreToolUse         = "PreToolUse"         // before a tool runs
+	PostToolUse        = "PostToolUse"        // after a tool succeeded
+	PostToolUseFailure = "PostToolUseFailure" // after a tool failed
+	SessionStart       = "SessionStart"       // session started, resumed, cleared or compacted
+	SessionEnd         = "SessionEnd"         // session ended
+	Stop               = "Stop"               // Claude is about to end its turn
 )
 
 // BashTool is the tool_name of a Bash call, whose changed files have to be

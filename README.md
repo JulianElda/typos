@@ -142,18 +142,32 @@ something is missing:
 
 ```sh
 $ typos doctor
+version:  263d957
 git:      /run/current-system/sw/bin/git (PATH)
 markers:  /home/you/.cache/typos
 worktree: /home/you/work/my-repo
 config:   /home/you/work/my-repo/.nano-staged.json
+commands: "oxfmt": /home/you/work/my-repo/node_modules/.bin/oxfmt
+          "oxlint --fix": /home/you/work/my-repo/node_modules/.bin/oxlint
+hooks:    /home/you/work/my-repo/.claude/settings.json: no such file
+          /home/you/work/my-repo/.claude/settings.local.json: no such file
+          /home/you/.claude/settings.json: SessionStart, PreToolUse, PostToolUse, PostToolUseFailure, Stop, SessionEnd
 ```
+
+It exits 1 if git isn't found, the config doesn't parse or one of its
+commands doesn't resolve. Every other line is informational.
+
+`hooks` lists the events that run `typos` in each settings file Claude Code
+reads when started in the current directory. Project settings in a parent
+directory don't count, because Claude Code doesn't load them. Hooks from
+plugins or managed settings aren't shown, and neither is whether a running
+session has loaded the files.
 
 git is looked for in fixed system locations first, then on `PATH`, skipping
 any entry that's relative, has a `node_modules` segment or sits inside the
 work tree being inspected — so a directory the repo itself controls can't
 supply it. Without git, `Bash` and `Stop` do nothing (`Write`/`Edit`/
-`MultiEdit` are unaffected), and `doctor` exits 1 to say so; every other line
-is informational and exits 0.
+`MultiEdit` are unaffected).
 
 A failing command's exit code and stderr are surfaced as Claude Code's
 "blocking feedback" (exit code 2), so Claude sees the actual lint/format

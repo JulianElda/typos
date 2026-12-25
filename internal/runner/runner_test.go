@@ -268,3 +268,33 @@ func TestRun_TimeoutAbortsTheCommand(t *testing.T) {
 
 	onlyFailure(t, Run(context.Background(), groups, repoRoot, 50*time.Millisecond))
 }
+
+func TestResolve(t *testing.T) {
+	repoRoot := t.TempDir()
+	binDir := filepath.Join(repoRoot, "node_modules", ".bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	fakelint := writeScript(t, binDir, "fakelint", "exit 0\n")
+	script := writeScript(t, repoRoot, "lint.sh", "exit 0\n")
+	if err := os.WriteFile(filepath.Join(repoRoot, "plain.txt"), nil, 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	for command, want := range map[string]string{
+		"fakelint --fix": fakelint,
+		"./lint.sh":      script, // relative to repoRoot, not the test's cwd
+		script:           script,
+		"":               "",
+	} {
+		if got, err := Resolve(command, repoRoot); err != nil || got != want {
+			t.Errorf("Resolve(%q) = %q, %v, want %q", command, got, err, want)
+		}
+	}
+
+	for _, command := range []string{"no-such-linter --fix", "./missing.sh", "./plain.txt", "./node_modules", `fakelint "unclosed`} {
+		if got, err := Resolve(command, repoRoot); err == nil {
+			t.Errorf("Resolve(%q) = %q, want an error", command, got)
+		}
+	}
+}

@@ -4,12 +4,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -84,15 +87,19 @@ func doctorFromCwd(w io.Writer) int {
 var lookupGit = changes.FindGit
 
 // doctor prints where typos resolves each thing the hooks depend on when
-// run from dir, and exits nonzero if git isn't among them.
+// run from dir, and exits 1 if git, the config or one of its commands is
+// broken.
 //
-// It exists because the Bash and Stop paths no-op deliberately when git
-// can't be found — a hook must never fail over a missing tool — which
-// leaves nowhere inside the hook path for that to be reported. Moving the
-// reporting to a subcommand keeps the silence and makes it inspectable on
-// demand. git is the only line that sets the exit code; the others are
-// informational, since typos is a no-op rather than broken without them.
+// It exists because the hooks no-op deliberately when git can't be found or
+// the config doesn't parse — a hook must never fail over its own setup —
+// which leaves nowhere inside the hook path for that to be reported. Moving
+// the reporting to a subcommand keeps the silence and makes it inspectable
+// on demand. The other lines are informational: having no config is normal,
+// and hooks can be wired up in places doctor doesn't read.
 func doctor(w io.Writer, dir string) int {
+	info, _ := debug.ReadBuildInfo()
+	reportLine(w, "version", versionString(version, info))
+
 	root, inWorkTree := changes.WorkTree(dir)
 
 	exitCode := 0
@@ -118,13 +125,102 @@ func doctor(w io.Writer, dir string) int {
 		reportLine(w, "worktree", "not in a git work tree")
 	}
 
-	if configPath, ok := nanostaged.Find(dir); ok {
-		reportLine(w, "config", configPath)
-	} else {
-		reportLine(w, "config", "none found")
+	if !reportConfig(w, dir) {
+		exitCode = 1
 	}
+	reportHooks(w, dir)
 
 	return exitCode
+}
+
+// reportConfig prints the config that applies in dir and what each of its
+// commands resolves to. ok is false if the config doesn't load or a command
+// doesn't resolve; finding no config at all is fine.
+func reportConfig(w io.Writer, dir string) (ok bool) {
+	configPath, found := nanostaged.Find(dir)
+	if !found {
+		reportLine(w, "config", "none found")
+		return true
+	}
+
+	config, err := nanostaged.Load(configPath)
+	if err != nil {
+		reportLine(w, "config", configPath+": "+err.Error())
+		return false
+	}
+	reportLine(w, "config", configPath)
+
+	var commands []string
+	for _, chain := range config {
+		commands = append(commands, chain...)
+	}
+	slices.Sort(commands)
+	commands = slices.Compact(commands)
+
+	ok = true
+	lines := make([]string, 0, len(commands))
+	for _, command := range commands {
+		resolved, err := runner.Resolve(command, filepath.Dir(configPath))
+		switch {
+		case err != nil:
+			resolved = err.Error()
+			ok = false
+		case resolved == "":
+			resolved = "empty, skipped"
+		}
+		lines = append(lines, fmt.Sprintf("%q: %s", command, resolved))
+	}
+	if len(lines) == 0 {
+		lines = []string{"none configured"}
+	}
+	reportLines(w, "commands", lines)
+	return ok
+}
+
+// reportHooks prints which hook events run typos according to each settings
+// file Claude Code would read if started in dir. It reads a repo's settings
+// only from the directory it was started in, so neither does this walk up.
+func reportHooks(w io.Writer, dir string) {
+	paths := []string{
+		filepath.Join(dir, ".claude", "settings.json"),
+		filepath.Join(dir, ".claude", "settings.local.json"),
+	}
+	home, homeErr := os.UserHomeDir()
+	if homeErr == nil {
+		paths = append(paths, filepath.Join(home, ".claude", "settings.json"))
+	}
+
+	lines := make([]string, 0, len(paths)+1)
+	for _, path := range paths {
+		var state string
+		switch events, err := hook.WiredEvents(path); {
+		case errors.Is(err, fs.ErrNotExist):
+			state = "no such file"
+		case err != nil:
+			state = err.Error()
+		case len(events) == 0:
+			state = "no typos hooks"
+		default:
+			state = strings.Join(events, ", ")
+		}
+		lines = append(lines, path+": "+state)
+	}
+	if homeErr != nil {
+		lines = append(lines, "no home directory: "+homeErr.Error())
+	}
+	reportLines(w, "hooks", lines)
+}
+
+// reportLines writes several values under one label, which only the first
+// line carries.
+func reportLines(w io.Writer, label string, values []string) {
+	for i, value := range values {
+		if i == 0 {
+			reportLine(w, label, value)
+			continue
+		}
+		_, _ = fmt.Fprintf(w, "%-9s %s\n", "", value)
+	}
 }
 
 // reportLine writes one doctor line, padded to the longest label so the

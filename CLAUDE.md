@@ -12,6 +12,7 @@ Package layout:
 main.go                     # entrypoint: wires everything below together
 internal/
   hook/hook.go              # PreToolUse/PostToolUse JSON payload parsing
+  hook/settings.go          # which hook events a Claude Code settings file wires to typos
   changes/changes.go        # which files a Bash call changed (markers + read-only git status)
   nanostaged/nanostaged.go  # .nano-staged.json discovery, parsing, glob matching
   runner/runner.go          # tokenization, PATH resolution, command execution
@@ -64,14 +65,27 @@ point, reached via `doctorFromCwd` when `flag.Arg(0)` is `doctor`. Hook payloads
 arrive on stdin and never carry positional arguments, so it can't collide with
 the hook path. `main` keeps nothing but process plumbing — resolving the cwd
 lives in `doctorFromCwd` — so everything below it stays testable.
-It prints one line each for git (and whether that was a fixed location or
-`PATH`), the marker directory, the work tree and the config that apply when
-run from `dir`, and exits 1 if git didn't resolve, 0 otherwise. It exists
-because a hook must never fail over a missing tool, which leaves the
-`Bash`/`Stop` no-op unreportable from inside the hook path — `doctor` moves
-the reporting somewhere it can be read on demand. `lookupGit` is a package
-var only so its failure path is testable: the fixed candidates exist on every
-machine the tests run on.
+It prints the version, git (and whether that was a fixed location or `PATH`),
+the marker directory, the work tree, the config, what each configured command
+resolves to, and which hook events run typos, all as they apply when run from
+`dir`. It exits 1 if git didn't resolve, the config didn't load or a command
+didn't resolve, 0 otherwise. It exists because a hook must never fail over its
+own setup, which leaves a missing git or an unparseable config unreportable
+from inside the hook path — `doctor` moves the reporting somewhere it can be
+read on demand.
+
+- Commands go through `runner.Resolve`, which shares `lookPath` and the
+  `node_modules/.bin` lookup with `Run`, so `doctor` can't disagree with the
+  hook. It adds one check: `lookPath` passes a name containing a path separator
+  through untested, because the spawn itself fails if it's missing.
+- `hooks` reads `.claude/settings.json` and `settings.local.json` in `dir`
+  itself, without walking up, plus `~/.claude/settings.json`. Not walking up is
+  the point: Claude Code doesn't either, so a session started in a subfolder
+  gets no project hooks. It never sets the exit code, because hooks can also
+  come from places `doctor` doesn't read (plugins, managed settings).
+
+`lookupGit` is a package var only so its failure path is testable: the fixed
+candidates exist on every machine the tests run on.
 
 **`internal/hook`**: `Payload.FilePath()` is the single gate for "is this
 payload actionable at all" (supported tool + non-empty path) — everything
@@ -176,10 +190,11 @@ development and are worth knowing about before touching this file:
   (set to the same per-command `timeout`) bounds this by forcibly closing
   the pipes after that grace period.
 
-**`versionString`** backs `typos --version`. A Nix build has no git history to
-read, so `flake.nix` passes the commit in with `-ldflags -X main.version=…`:
-`self.shortRev`, or `self.dirtyShortRev` for a modified tree. Every other build
-leaves `version` empty and falls back to the module version Go records.
+**`versionString`** backs `typos --version` and `doctor`'s version line. A Nix
+build has no git history to read, so `flake.nix` passes the commit in with
+`-ldflags -X main.version=…`: `self.shortRev`, or `self.dirtyShortRev` for a
+modified tree. Every other build leaves `version` empty and falls back to the
+module version Go records.
 `debug.ReadBuildInfo` alone is not enough, because it has no commit in a Nix
 build.
 

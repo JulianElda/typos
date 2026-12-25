@@ -386,7 +386,13 @@ func TestDoctor(t *testing.T) {
 	t.Run("names where each dependency resolved", func(t *testing.T) {
 		isolateMarkers(t)
 		repoRoot := newGitRepo(t)
-		writeConfigFile(t, repoRoot, `{"**/*.ts": "oxfmt"}`)
+		writeConfigFile(t, repoRoot, `{"**/*.ts": ["fakelint --fix", "fakefmt"], "**/*.css": "fakefmt"}`)
+		binDir := filepath.Join(repoRoot, "node_modules", ".bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatalf("MkdirAll() error = %v", err)
+		}
+		fakelint := writeScript(t, binDir, "fakelint", "exit 0\n")
+		fakefmt := writeScript(t, binDir, "fakefmt", "exit 0\n")
 
 		var out bytes.Buffer
 		if got := doctor(&out, repoRoot); got != 0 {
@@ -401,11 +407,15 @@ func TestDoctor(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MarkerDir() error = %v", err)
 		}
+		info, _ := debug.ReadBuildInfo()
 		for _, want := range []string{
+			"version:  " + versionString(version, info) + "\n",
 			"git:      " + git + " (" + source + ")\n",
 			"markers:  " + markerDir + "\n",
 			"worktree: " + repoRoot + "\n",
 			"config:   " + filepath.Join(repoRoot, ".nano-staged.json") + "\n",
+			"commands: \"fakefmt\": " + fakefmt + "\n" +
+				"          \"fakelint --fix\": " + fakelint + "\n",
 		} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("doctor() output = %q, want it to contain %q", out.String(), want)
@@ -416,7 +426,7 @@ func TestDoctor(t *testing.T) {
 	t.Run("defaults to the process's working directory", func(t *testing.T) {
 		isolateMarkers(t)
 		repoRoot := newGitRepo(t)
-		writeConfigFile(t, repoRoot, `{"**/*.ts": "oxfmt"}`)
+		writeConfigFile(t, repoRoot, `{}`)
 		t.Chdir(repoRoot)
 
 		var out bytes.Buffer
@@ -425,6 +435,70 @@ func TestDoctor(t *testing.T) {
 		}
 		if want := "config:   " + filepath.Join(repoRoot, ".nano-staged.json") + "\n"; !strings.Contains(out.String(), want) {
 			t.Errorf("doctorFromCwd() output = %q, want it to contain %q", out.String(), want)
+		}
+	})
+
+	t.Run("exits 1 when the config doesn't parse", func(t *testing.T) {
+		isolateMarkers(t)
+		dir := t.TempDir()
+		writeConfigFile(t, dir, `{ bad`)
+
+		var out bytes.Buffer
+		if got := doctor(&out, dir); got != 1 {
+			t.Errorf("doctor() = %d, want 1; output = %s", got, out.String())
+		}
+		if want := "config:   " + filepath.Join(dir, ".nano-staged.json") + ": invalid character"; !strings.Contains(out.String(), want) {
+			t.Errorf("doctor() output = %q, want it to contain %q", out.String(), want)
+		}
+	})
+
+	t.Run("exits 1 when a command doesn't resolve", func(t *testing.T) {
+		isolateMarkers(t)
+		dir := t.TempDir()
+		writeConfigFile(t, dir, `{"**/*.ts": "no-such-linter --fix"}`)
+
+		var out bytes.Buffer
+		if got := doctor(&out, dir); got != 1 {
+			t.Errorf("doctor() = %d, want 1; output = %s", got, out.String())
+		}
+		if want := `commands: "no-such-linter --fix": exec: "no-such-linter": executable file not found`; !strings.Contains(out.String(), want) {
+			t.Errorf("doctor() output = %q, want it to contain %q", out.String(), want)
+		}
+	})
+
+	t.Run("lists the hooks wired up in each settings file", func(t *testing.T) {
+		isolateMarkers(t) // also makes HOME a temp dir
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatalf("UserHomeDir() error = %v", err)
+		}
+		repoRoot := t.TempDir()
+		userSettings := writeSettingsFile(t, home, "settings.json", `{"hooks": {
+			"Stop": [{"hooks": [{"type": "command", "command": "typos"}]}],
+			"SessionStart": [{"hooks": [{"type": "command", "command": "typos"}]}]
+		}}`)
+		projectSettings := writeSettingsFile(t, repoRoot, "settings.json", `{}`)
+		localSettings := filepath.Join(repoRoot, ".claude", "settings.local.json")
+
+		var out bytes.Buffer
+		if got := doctor(&out, repoRoot); got != 0 {
+			t.Errorf("doctor() = %d, want 0; output = %s", got, out.String())
+		}
+		want := "hooks:    " + projectSettings + ": no typos hooks\n" +
+			"          " + localSettings + ": no such file\n" +
+			"          " + userSettings + ": SessionStart, Stop\n"
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("doctor() output = %q, want it to contain %q", out.String(), want)
+		}
+
+		// Broken settings are reported, but hooks never set the exit code.
+		writeSettingsFile(t, repoRoot, "settings.json", `{ bad`)
+		out.Reset()
+		if got := doctor(&out, repoRoot); got != 0 {
+			t.Errorf("doctor() = %d, want 0; output = %s", got, out.String())
+		}
+		if want := "hooks:    " + projectSettings + ": invalid character"; !strings.Contains(out.String(), want) {
+			t.Errorf("doctor() output = %q, want it to contain %q", out.String(), want)
 		}
 	})
 
@@ -529,6 +603,19 @@ func writeScript(t *testing.T, dir, name, contents string) string {
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+contents), 0o755); err != nil {
 		t.Fatalf("WriteFile(%q) error = %v", path, err)
+	}
+	return path
+}
+
+// writeSettingsFile writes contents to dir/.claude/name and returns its path.
+func writeSettingsFile(t *testing.T, dir, name, contents string) string {
+	t.Helper()
+	path := filepath.Join(dir, ".claude", name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
 	}
 	return path
 }

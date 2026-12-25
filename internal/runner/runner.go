@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,8 +92,7 @@ type CommandFailure struct {
 // though the groups themselves run concurrently). It is empty if every
 // group's chain succeeded.
 func Run(ctx context.Context, groups []nanostaged.MatchedGroup, repoRoot string, timeout time.Duration) []*CommandFailure {
-	binDir, _ := FindNodeModulesBin(repoRoot)
-	env := PrependPath(os.Environ(), binDir)
+	env := commandEnv(repoRoot)
 
 	failures := make([]*CommandFailure, len(groups))
 	var wg sync.WaitGroup
@@ -106,6 +106,41 @@ func Run(ctx context.Context, groups []nanostaged.MatchedGroup, repoRoot string,
 	wg.Wait()
 
 	return slices.DeleteFunc(failures, func(f *CommandFailure) bool { return f == nil })
+}
+
+// commandEnv is the environment commands run in: the current one, with the
+// nearest node_modules/.bin to repoRoot prepended to PATH.
+func commandEnv(repoRoot string) []string {
+	binDir, _ := FindNodeModulesBin(repoRoot)
+	return PrependPath(os.Environ(), binDir)
+}
+
+// Resolve returns the executable Run would spawn for command, without
+// running it. Unlike lookPath it also checks a name that contains a path
+// separator, relative to repoRoot as Run's spawn would be. An empty command,
+// which Run skips, resolves to "".
+func Resolve(command, repoRoot string) (string, error) {
+	args, err := Tokenize(command)
+	if err != nil || len(args) == 0 {
+		return "", err
+	}
+
+	resolved, err := lookPath(args[0], commandEnv(repoRoot))
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(resolved) {
+		resolved = filepath.Join(repoRoot, resolved)
+	}
+
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !isExecutable(info) {
+		return "", &fs.PathError{Op: "exec", Path: resolved, Err: fs.ErrPermission}
+	}
+	return resolved, nil
 }
 
 // runGroup runs one matched group's commands sequentially, stopping at
@@ -185,9 +220,13 @@ func lookPath(name string, env []string) (string, error) {
 			dir = "."
 		}
 		candidate := filepath.Join(dir, name)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+		if info, err := os.Stat(candidate); err == nil && isExecutable(info) {
 			return candidate, nil
 		}
 	}
 	return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
+}
+
+func isExecutable(info fs.FileInfo) bool {
+	return !info.IsDir() && info.Mode()&0o111 != 0
 }
