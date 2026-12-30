@@ -1,32 +1,31 @@
-// Package nanostaged discovers and parses a repo's .nano-staged.json,
-// verbatim — see CLAUDE.md for why the config format isn't reinvented.
-package nanostaged
+// Package config discovers and parses a repo's .typos.toml, which maps glob
+// patterns to the commands to run on the files they match.
+package config
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 
+	"github.com/BurntSushi/toml"
 	"github.com/bmatcuk/doublestar/v4"
 )
 
-// ConfigFileName is the config file this package looks for, matching the
-// one nano-staged itself reads for the git pre-commit path.
-const ConfigFileName = ".nano-staged.json"
+// FileName is the config file this package looks for.
+const FileName = ".typos.toml"
 
 // Config maps a glob pattern to the ordered list of commands to run
 // against a file it matches.
 type Config map[string][]string
 
-// Find walks up from dir looking for the nearest .nano-staged.json,
+// Find walks up from dir looking for the nearest .typos.toml,
 // stopping at the filesystem root. ok is false if none was found.
 func Find(dir string) (path string, ok bool) {
 	dir = filepath.Clean(dir)
 	for {
-		candidate := filepath.Join(dir, ConfigFileName)
+		candidate := filepath.Join(dir, FileName)
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 			return candidate, true
 		}
@@ -39,46 +38,56 @@ func Find(dir string) (path string, ok bool) {
 	}
 }
 
-// Load reads and parses the .nano-staged.json file at path. Each pattern's
-// value may be a single command string or an array of command strings;
-// both shapes are normalized to []string.
+// Load reads and parses the .typos.toml file at path. Each pattern in its
+// [commands] table may have a single command string or an array of command
+// strings; both shapes are normalized to []string. An unknown key is an
+// error, so that a misspelt table doesn't read as having no commands.
 func Load(path string) (Config, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // G304: reading the named config file is the point
+	var raw struct {
+		Commands map[string]any `toml:"commands"`
+	}
+	md, err := toml.DecodeFile(path, &raw)
 	if err != nil {
 		return nil, err
 	}
 
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, err
-	}
-
-	config := make(Config, len(raw))
-	for pattern, value := range raw {
+	config := make(Config, len(raw.Commands))
+	for pattern, value := range raw.Commands {
 		commands, err := normalizeCommands(value)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", pattern, err)
 		}
 		config[pattern] = commands
 	}
+
+	if undecoded := md.Undecoded(); len(undecoded) > 0 {
+		return nil, fmt.Errorf("unknown key %q (known: commands)", undecoded[0].String())
+	}
 	return config, nil
 }
 
-func normalizeCommands(value json.RawMessage) ([]string, error) {
-	var single string
-	if err := json.Unmarshal(value, &single); err == nil {
-		return []string{single}, nil
-	}
+func normalizeCommands(value any) ([]string, error) {
+	errType := errors.New("value must be a string or an array of strings")
 
-	var multiple []string
-	if err := json.Unmarshal(value, &multiple); err == nil {
-		return multiple, nil
+	switch value := value.(type) {
+	case string:
+		return []string{value}, nil
+	case []any:
+		commands := make([]string, len(value))
+		for i, item := range value {
+			command, ok := item.(string)
+			if !ok {
+				return nil, errType
+			}
+			commands[i] = command
+		}
+		return commands, nil
+	default:
+		return nil, errType
 	}
-
-	return nil, errors.New("value must be a string or an array of strings")
 }
 
-// Discover finds and loads the nearest .nano-staged.json to dir. ok is
+// Discover finds and loads the nearest .typos.toml to dir. ok is
 // false if none was found; err is non-nil only when a config file was
 // found but failed to parse.
 func Discover(dir string) (config Config, path string, ok bool, err error) {

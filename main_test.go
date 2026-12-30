@@ -57,7 +57,8 @@ func TestRun_NoConfigFoundIsNoOp(t *testing.T) {
 
 func TestRun_NoPatternMatchIsNoOp(t *testing.T) {
 	dir := t.TempDir()
-	writeConfigFile(t, dir, `{"**/*.ts": "oxfmt"}`)
+	writeConfigFile(t, dir, `[commands]
+"**/*.ts" = "oxfmt"`)
 	filePath := filepath.Join(dir, "README.txt")
 	if err := os.WriteFile(filePath, []byte("hello"), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -72,7 +73,8 @@ func TestRun_NoPatternMatchIsNoOp(t *testing.T) {
 func TestRun_EndToEnd_SuccessfulCommandIsNotBlocking(t *testing.T) {
 	repoRoot := t.TempDir()
 	ok := writeScript(t, repoRoot, "ok.sh", "exit 0\n")
-	writeConfigFile(t, repoRoot, `{"**/*.ts": "`+ok+`"}`)
+	writeConfigFile(t, repoRoot, `[commands]
+"**/*.ts" = "`+ok+`"`)
 	filePath := filepath.Join(repoRoot, "a.ts")
 	if err := os.WriteFile(filePath, []byte("export {}"), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -88,7 +90,8 @@ func TestRun_EndToEnd_SuccessfulCommandIsNotBlocking(t *testing.T) {
 func TestRun_EndToEnd_FailingCommandIsBlockingFeedback(t *testing.T) {
 	repoRoot := t.TempDir()
 	fail := writeScript(t, repoRoot, "fail.sh", "echo custom lint error >&2\nexit 1\n")
-	writeConfigFile(t, repoRoot, `{"**/*.ts": "`+fail+`"}`)
+	writeConfigFile(t, repoRoot, `[commands]
+"**/*.ts" = "`+fail+`"`)
 	filePath := filepath.Join(repoRoot, "a.ts")
 	if err := os.WriteFile(filePath, []byte("export {}"), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -111,7 +114,8 @@ func TestRun_EndToEnd_BareCommandResolvesViaNodeModulesBin(t *testing.T) {
 		t.Fatalf("MkdirAll() error = %v", err)
 	}
 	writeScript(t, binDir, "fakelint", "exit 0\n")
-	writeConfigFile(t, repoRoot, `{"**/*.ts": "fakelint --fix"}`)
+	writeConfigFile(t, repoRoot, `[commands]
+"**/*.ts" = "fakelint --fix"`)
 	filePath := filepath.Join(repoRoot, "a.ts")
 	if err := os.WriteFile(filePath, []byte("export {}"), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -125,7 +129,7 @@ func TestRun_EndToEnd_BareCommandResolvesViaNodeModulesBin(t *testing.T) {
 }
 
 func TestRun_ConfigOverride_SkipsAutoDiscovery(t *testing.T) {
-	// The edited file lives under repoRoot, which has no .nano-staged.json
+	// The edited file lives under repoRoot, which has no .typos.toml
 	// of its own — only the override path (elsewhere entirely) does.
 	repoRoot := t.TempDir()
 	filePath := filepath.Join(repoRoot, "a.ts")
@@ -135,8 +139,9 @@ func TestRun_ConfigOverride_SkipsAutoDiscovery(t *testing.T) {
 
 	configDir := t.TempDir()
 	ok := writeScript(t, configDir, "ok.sh", "exit 0\n")
-	configPath := filepath.Join(configDir, ".nano-staged.json")
-	writeConfigFile(t, configDir, `{"**/*.ts": "`+ok+`"}`)
+	configPath := filepath.Join(configDir, ".typos.toml")
+	writeConfigFile(t, configDir, `[commands]
+"**/*.ts" = "`+ok+`"`)
 
 	payload := `{"tool_name":"Write","tool_input":{"file_path":"` + filePath + `"}}`
 	var stderr bytes.Buffer
@@ -147,7 +152,8 @@ func TestRun_ConfigOverride_SkipsAutoDiscovery(t *testing.T) {
 
 func TestRun_ConfigOverride_MissingFileIsNoOp(t *testing.T) {
 	dir := t.TempDir()
-	writeConfigFile(t, dir, `{"**/*.ts": "oxfmt"}`)
+	writeConfigFile(t, dir, `[commands]
+"**/*.ts" = "oxfmt"`)
 	filePath := filepath.Join(dir, "a.ts")
 	if err := os.WriteFile(filePath, []byte("export {}"), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -157,7 +163,7 @@ func TestRun_ConfigOverride_MissingFileIsNoOp(t *testing.T) {
 	// A real, auto-discoverable config sits right next to the file, but
 	// the (nonexistent) override should still take precedence and fail
 	// closed rather than falling back to auto-discovery.
-	if got := run(strings.NewReader(payload), &bytes.Buffer{}, filepath.Join(dir, "does-not-exist.json")); got != 0 {
+	if got := run(strings.NewReader(payload), &bytes.Buffer{}, filepath.Join(dir, "does-not-exist.toml")); got != 0 {
 		t.Errorf("run() = %d, want 0", got)
 	}
 }
@@ -166,7 +172,8 @@ func TestRun_Bash_LintsFilesChangedDuringTheCall(t *testing.T) {
 	isolateMarkers(t)
 	repoRoot := newGitRepo(t)
 	fail := writeScript(t, t.TempDir(), "fail.sh", `echo "lint error in $*" >&2`+"\nexit 1\n")
-	writeConfigFile(t, repoRoot, `{"**/*.ts": "`+fail+`"}`)
+	writeConfigFile(t, repoRoot, `[commands]
+"**/*.ts" = "`+fail+`"`)
 	before := filepath.Join(repoRoot, "before.ts")
 	if err := os.WriteFile(before, []byte("export {}"), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -203,7 +210,9 @@ func TestRun_Bash_ReportsEveryFailingPattern(t *testing.T) {
 	// report starting on its own line.
 	failA := writeScript(t, scripts, "fail-a.sh", "printf FAIL-A\nexit 1\n")
 	failB := writeScript(t, scripts, "fail-b.sh", "echo FAIL-B\nexit 1\n")
-	writeConfigFile(t, repoRoot, `{"**/*.a": "`+failA+`", "**/*.b": "`+failB+`"}`)
+	writeConfigFile(t, repoRoot, `[commands]
+"**/*.a" = "`+failA+`"
+"**/*.b" = "`+failB+`"`)
 
 	run(strings.NewReader(bashPayload("PreToolUse", "toolu_1", repoRoot)), &bytes.Buffer{}, "")
 	for _, name := range []string{"x.a", "x.b"} {
@@ -226,7 +235,8 @@ func TestRun_Bash_TooManyChangedFilesIsSkipped(t *testing.T) {
 	isolateMarkers(t)
 	repoRoot := newGitRepo(t)
 	fail := writeScript(t, t.TempDir(), "fail.sh", "exit 1\n")
-	writeConfigFile(t, repoRoot, `{"**/*.ts": "`+fail+`"}`)
+	writeConfigFile(t, repoRoot, `[commands]
+"**/*.ts" = "`+fail+`"`)
 
 	run(strings.NewReader(bashPayload("PreToolUse", "toolu_1", repoRoot)), &bytes.Buffer{}, "")
 	for i := range maxBashChangedFiles + 1 {
@@ -245,7 +255,8 @@ func TestRun_Stop_LintsFilesChangedDuringTheSession(t *testing.T) {
 	isolateMarkers(t)
 	repoRoot := newGitRepo(t)
 	fail := writeScript(t, t.TempDir(), "fail.sh", `echo "lint error in $*" >&2`+"\nexit 1\n")
-	writeConfigFile(t, repoRoot, `{"**/*.ts": "`+fail+`"}`)
+	writeConfigFile(t, repoRoot, `[commands]
+"**/*.ts" = "`+fail+`"`)
 	before := writeTS(t, repoRoot, "before.ts")
 	backdate(t, before)
 
@@ -278,7 +289,8 @@ func TestRun_Stop_CleanSweepIsNotRepeated(t *testing.T) {
 	repoRoot := newGitRepo(t)
 	marker := filepath.Join(t.TempDir(), "runs")
 	count := writeScript(t, t.TempDir(), "count.sh", "echo run >> "+marker+"\n")
-	writeConfigFile(t, repoRoot, `{"**/*.ts": "`+count+`"}`)
+	writeConfigFile(t, repoRoot, `[commands]
+"**/*.ts" = "`+count+`"`)
 
 	run(strings.NewReader(sessionPayload("SessionStart", repoRoot, false)), &bytes.Buffer{}, "")
 	markerDir, err := changes.MarkerDir()
@@ -312,7 +324,8 @@ func TestRun_Stop_WithoutSessionStartIsNoOp(t *testing.T) {
 	isolateMarkers(t)
 	repoRoot := newGitRepo(t)
 	fail := writeScript(t, t.TempDir(), "fail.sh", "exit 1\n")
-	writeConfigFile(t, repoRoot, `{"**/*.ts": "`+fail+`"}`)
+	writeConfigFile(t, repoRoot, `[commands]
+"**/*.ts" = "`+fail+`"`)
 	writeTS(t, repoRoot, "a.ts")
 
 	if got := run(strings.NewReader(sessionPayload("Stop", repoRoot, false)), &bytes.Buffer{}, ""); got != 0 {
@@ -386,7 +399,9 @@ func TestDoctor(t *testing.T) {
 	t.Run("names where each dependency resolved", func(t *testing.T) {
 		isolateMarkers(t)
 		repoRoot := newGitRepo(t)
-		writeConfigFile(t, repoRoot, `{"**/*.ts": ["fakelint --fix", "fakefmt"], "**/*.css": "fakefmt"}`)
+		writeConfigFile(t, repoRoot, `[commands]
+"**/*.ts" = ["fakelint --fix", "fakefmt"]
+"**/*.css" = "fakefmt"`)
 		binDir := filepath.Join(repoRoot, "node_modules", ".bin")
 		if err := os.MkdirAll(binDir, 0o755); err != nil {
 			t.Fatalf("MkdirAll() error = %v", err)
@@ -413,7 +428,7 @@ func TestDoctor(t *testing.T) {
 			"git:      " + git + " (" + source + ")\n",
 			"markers:  " + markerDir + "\n",
 			"worktree: " + repoRoot + "\n",
-			"config:   " + filepath.Join(repoRoot, ".nano-staged.json") + "\n",
+			"config:   " + filepath.Join(repoRoot, ".typos.toml") + "\n",
 			"commands: \"fakefmt\": " + fakefmt + "\n" +
 				"          \"fakelint --fix\": " + fakelint + "\n",
 		} {
@@ -426,14 +441,14 @@ func TestDoctor(t *testing.T) {
 	t.Run("defaults to the process's working directory", func(t *testing.T) {
 		isolateMarkers(t)
 		repoRoot := newGitRepo(t)
-		writeConfigFile(t, repoRoot, `{}`)
+		writeConfigFile(t, repoRoot, ``)
 		t.Chdir(repoRoot)
 
 		var out bytes.Buffer
 		if got := doctorFromCwd(&out); got != 0 {
 			t.Fatalf("doctorFromCwd() = %d, want 0; output = %s", got, out.String())
 		}
-		if want := "config:   " + filepath.Join(repoRoot, ".nano-staged.json") + "\n"; !strings.Contains(out.String(), want) {
+		if want := "config:   " + filepath.Join(repoRoot, ".typos.toml") + "\n"; !strings.Contains(out.String(), want) {
 			t.Errorf("doctorFromCwd() output = %q, want it to contain %q", out.String(), want)
 		}
 	})
@@ -441,13 +456,13 @@ func TestDoctor(t *testing.T) {
 	t.Run("exits 1 when the config doesn't parse", func(t *testing.T) {
 		isolateMarkers(t)
 		dir := t.TempDir()
-		writeConfigFile(t, dir, `{ bad`)
+		writeConfigFile(t, dir, `[bad`)
 
 		var out bytes.Buffer
 		if got := doctor(&out, dir); got != 1 {
 			t.Errorf("doctor() = %d, want 1; output = %s", got, out.String())
 		}
-		if want := "config:   " + filepath.Join(dir, ".nano-staged.json") + ": invalid character"; !strings.Contains(out.String(), want) {
+		if want := "config:   " + filepath.Join(dir, ".typos.toml") + ": toml: line 1"; !strings.Contains(out.String(), want) {
 			t.Errorf("doctor() output = %q, want it to contain %q", out.String(), want)
 		}
 	})
@@ -455,7 +470,8 @@ func TestDoctor(t *testing.T) {
 	t.Run("exits 1 when a command doesn't resolve", func(t *testing.T) {
 		isolateMarkers(t)
 		dir := t.TempDir()
-		writeConfigFile(t, dir, `{"**/*.ts": "no-such-linter --fix"}`)
+		writeConfigFile(t, dir, `[commands]
+"**/*.ts" = "no-such-linter --fix"`)
 
 		var out bytes.Buffer
 		if got := doctor(&out, dir); got != 1 {
@@ -620,10 +636,10 @@ func writeSettingsFile(t *testing.T, dir, name, contents string) string {
 	return path
 }
 
-// writeConfigFile writes contents to dir/.nano-staged.json.
+// writeConfigFile writes contents to dir/.typos.toml.
 func writeConfigFile(t *testing.T, dir, contents string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, ".nano-staged.json"), []byte(contents), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".typos.toml"), []byte(contents), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 }

@@ -14,7 +14,7 @@ internal/
   hook/hook.go              # PreToolUse/PostToolUse JSON payload parsing
   hook/settings.go          # which hook events a Claude Code settings file wires to typos
   changes/changes.go        # which files a Bash call changed (markers + read-only git status)
-  nanostaged/nanostaged.go  # .nano-staged.json discovery, parsing, glob matching
+  config/config.go          # .typos.toml discovery, parsing, glob matching
   runner/runner.go          # tokenization, PATH resolution, command execution
 flake.nix                   # the Nix package and the dev shell
 justfile                    # the development commands; `just ci` is what CI runs
@@ -45,9 +45,9 @@ inapplicable step:
      `Write`/`Edit`/`MultiEdit`, `tool_input.file_path` is non-empty, and
      it's a regular file.
 4. `lint` — group files by config: `-c`/`--config` if given, else
-   `nanostaged.Find(filepath.Dir(file))` per file; files with no config
-   are dropped. For each config, `nanostaged.Load` (skip on parse error)
-   and `config.Match(repoRoot, files...)`, which returns one group per
+   `config.Find(filepath.Dir(file))` per file; files with no config
+   are dropped. For each config, `config.Load` (skip on parse error)
+   and `Config.Match(repoRoot, files...)`, which returns one group per
    matching pattern with the subset of files it matched.
 5. `runner.Run(ctx, groups, repoRoot, commandTimeout)` — actually run
    the matched commands, each with its group's `Files` appended as
@@ -160,9 +160,10 @@ Markers live in `~/.cache/typos`, under the per-user cache dir
 (`os.UserCacheDir`) and not the shared temp dir, where another local user could
 pre-create a predictable `/tmp/typos` (Sonar go:S5445).
 
-**`internal/nanostaged`**: `Config` is `map[string][]string` (pattern →
+**`internal/config`**: `Config` is `map[string][]string` (pattern →
 commands, both `"cmd"` and `["cmd1","cmd2"]` config shapes normalized to the
-latter). `Find`/`Discover` walk up the directory tree exactly like
+latter). `Load` rejects any key outside `[commands]`, so a misspelt table is a
+`doctor` error instead of a config with no commands. `Find`/`Discover` walk up the directory tree exactly like
 `internal/runner.FindNodeModulesBin` does (same pattern, different target
 file — not shared code, kept separate per package since they're
 conceptually unrelated lookups). `Config.Match(configDir, paths...)` returns `[]MatchedGroup` (each with the
@@ -205,61 +206,41 @@ store, but fails the `nix build` in CI, which prints the right hash.
 
 ## Why typos doesn't run nano-staged
 
-Repos use [nano-staged](https://github.com/usmanyunusov/nano-staged) as a git
-pre-commit hook (via `lefthook`). Never invoke it from a Claude Code hook: it
-stashes unstaged changes, applies to the index, runs the commands, then restores.
-Claude can fire several Write/Edit calls in parallel, and under concurrent
-invocations that sequence can race and **hard-reset the whole repo, silently
-discarding all unstaged changes**. typos runs the same `.nano-staged.json`
-commands directly against the changed files and never writes to git, so there is
-nothing to race.
+typos began as a second reader of the config repos kept for
+[nano-staged](https://github.com/usmanyunusov/nano-staged), their git pre-commit
+hook, and still runs commands the way nano-staged does. Never invoke nano-staged
+from a Claude Code hook: it stashes unstaged changes, applies to the index, runs
+the commands, then restores. Claude can fire several Write/Edit calls in parallel,
+and under concurrent invocations that sequence can race and **hard-reset the whole
+repo, silently discarding all unstaged changes**. typos runs its commands directly
+against the changed files and never writes to git, so there is nothing to race.
 
-## Existing nano-staged setup (config format to preserve exactly)
+## Config format
 
-Repos keep `nano-staged` installed as a devDependency for git pre-commit
-hooks — **that stays as-is**; this new tool is an additional consumer of the
-same config file, not a replacement for nano-staged itself.
+`.typos.toml`, one per repo, read by typos only:
 
-`lefthook.yml` (project-a), showing how nano-staged is invoked for the git hook path:
-
-```yaml
-no_tty: true
-
-pre-commit:
-  jobs:
-    - name: nano-staged
-      run: ./node_modules/.bin/nano-staged --quiet
-
-commit-msg:
-  jobs:
-    - name: commitlint
-      run: ./node_modules/.bin/commitlint --edit {1}
+```toml
+[commands]
+"**/*.{js,jsx,ts,tsx}" = ["oxlint --fix", "oxfmt"]
+"**/*.{css,html,json,yaml,yml,md}" = "oxfmt"
+"**/*.svelte" = ["bunx eslint --fix", "oxfmt"]
 ```
 
-`project-a/.nano-staged.json`:
-
-```json
-{
-  "**/*.{js,jsx,ts,tsx}": ["oxlint --fix", "oxfmt"],
-  "**/*.{css,html,json,yaml,yml,md}": "oxfmt",
-  "**/*.svelte": ["bunx eslint --fix", "oxfmt"]
-}
-```
-
-`project-b/.nano-staged.json`:
-
-```json
-{
-  "**/*.{js,jsx,ts,tsx}": ["oxlint --fix", "oxfmt"],
-  "**/*.{css,html,json,yaml,yml,md}": "oxfmt",
-  "**/*.{svelte}": ["oxlint --fix", "oxfmt"]
-}
-```
+- It was `.nano-staged.json` until repos started dropping nano-staged, which left
+  them keeping a file named after a tool they didn't use, or losing linting
+  silently. The old name is not read any more.
+- TOML through `BurntSushi/toml`, with an unknown key as an error, matches ontos
+  and kleidos. Theirs is `~/.config/<tool>/config.toml`; this one is per repo
+  because the commands are, and because a file in the repo also reaches cloud
+  sessions.
+- typos depends on no pre-commit tool, neither by reading its config nor by
+  running it. A repo's pre-commit hook keeps its own copy of the commands.
+- The unrelated spell checker called typos reads `.typos.toml` too. Accepted: its
+  binary has the same name, so the two can't be installed side by side anyway.
 
 Note bare commands like `oxlint --fix` and `oxfmt` (no `bunx`/`npx` prefix) —
-these resolve today only because nano-staged prepends the nearest
-`node_modules/.bin` to `PATH` before spawning. The new tool must replicate
-that or these existing configs will break.
+these resolve only because typos, like nano-staged, prepends the nearest
+`node_modules/.bin` to `PATH` before spawning.
 
 ### How real nano-staged executes commands (verified from its source, `nano-staged@1.0.2`, in `lib/cmd-runner.js` + `lib/executor.js`)
 
@@ -295,26 +276,22 @@ that or these existing configs will break.
   write, low fixed startup overhead is still worth having.
 - **Distribution**: a Nix package, installed once per machine and used by every
   repo from `PATH`; `go install` is the way in without Nix. Repos don't declare
-  typos as a dependency, they only keep their `.nano-staged.json`. There are no
+  typos as a dependency, they only keep their `.typos.toml`. There are no
   tags or releases: Nix pins a commit in `flake.lock`, and
   `go install ...@latest` takes the latest commit on `master`. Until 1.2.0 typos
   was an npm package in the `arche` monorepo, with a JS launcher and one package
   per platform; starting it through `bunx` cost about 37 ms per hook, against
   under 2 ms for the binary.
-- **Config format**: read `.nano-staged.json` verbatim, no new config shape.
-  Since it's parsed from JSON (not a `.js`/`.ts` nano-staged config), the
-  value per glob key can only be a string or array of strings — nano-staged's
-  JS-function config variant is impossible to express in JSON, so the Go tool
-  never needs to support it.
-- **Config resolution**: auto-discover the nearest `.nano-staged.json` by
+- **Config format**: `.typos.toml`, see "Config format" above. The value per
+  glob is a string or an array of strings.
+- **Config resolution**: auto-discover the nearest `.typos.toml` by
   walking up from the edited file's directory toward the repo root. A
   `-c`/`--config` flag is an optional explicit override, not required — the
   global Claude Code hook (one static command across every repo) must work
   without needing a per-repo hardcoded path.
 - **Command execution semantics**: replicate nano-staged's exactly — shell-
   word tokenize each command string, append the matched file paths as trailing
-  args, `spawn` directly with no shell (avoids injection, matches
-  existing configs' assumptions). Multiple commands under one matched pattern
+  args, `spawn` directly with no shell (avoids injection). Multiple commands under one matched pattern
   run sequentially with bail-on-first-failure in that chain. If the file
   matches more than one pattern key, those groups run concurrently.
 - **PATH resolution**: replicate nano-staged's prepending of the nearest

@@ -21,7 +21,7 @@
 
           # Changes with go.mod/go.sum. When it is stale the build fails and
           # prints the hash to put here.
-          vendorHash = "sha256-KDk5eLsrvaCYvZZmdPG9/1AZKlpA3ZtOvyj4+PTJmLY=";
+          vendorHash = "sha256-Yd6k9x/rjWvo89JVbZTh4qNArFMCj/AmdKNB4jq5w9I=";
 
           env.CGO_ENABLED = 0;
           ldflags = [ "-s" "-w" "-X main.version=${rev}" ];

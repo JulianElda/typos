@@ -6,11 +6,11 @@
 
 Lint/format a single edited file — safe for Claude Code hooks, no git involved.
 
-Reads a repo's existing `.nano-staged.json` and runs the matching
-lint/format commands against a single file path, replicating
-[nano-staged](https://github.com/usmanyunusov/nano-staged)'s command
-execution semantics without any git staging — safe to call concurrently
-from a Claude Code `PostToolUse` hook.
+Reads a repo's `.typos.toml` and runs the matching lint/format commands
+against a single file path, the way
+[nano-staged](https://github.com/usmanyunusov/nano-staged) would but without
+any git staging — safe to call concurrently from a Claude Code `PostToolUse`
+hook.
 
 ## Install
 
@@ -40,16 +40,16 @@ go install github.com/JulianElda/typos@latest
 ```
 
 `typos --version` prints the commit it was built from. The commands in
-`.nano-staged.json` are not included: `oxlint`, `oxfmt` and the like still
+`.typos.toml` are not included: `oxlint`, `oxfmt` and the like still
 come from each repo's `node_modules`.
 
 nixpkgs has an unrelated `typos`, a spell checker whose binary has the same
-name, so don't install both.
+name, so don't install both. It also reads `.typos.toml`.
 
 ## Usage
 
 Wired up as Claude Code hooks, once for every repo in
-`~/.claude/settings.json`. A repo without a `.nano-staged.json` is unaffected.
+`~/.claude/settings.json`. A repo without a `.typos.toml` is unaffected.
 
 ```json
 {
@@ -81,7 +81,7 @@ Wired up as Claude Code hooks, once for every repo in
 
 Claude Code pipes the tool call's JSON payload to the command's stdin.
 For `Write`/`Edit`/`MultiEdit`, `typos` reads `tool_input.file_path`,
-finds the nearest `.nano-staged.json` by walking up from that file's
+finds the nearest `.typos.toml` by walking up from that file's
 directory, and runs whichever configured commands match it.
 
 `Bash` calls (`sed -i`, `cat > file`, ...) name no file, so `typos` works
@@ -105,17 +105,20 @@ looks at files changed since. `SessionEnd` cleans up the session's marker.
 No matching glob pattern or no config found at all is a silent no-op
 (exit 0).
 
-An example `.nano-staged.json`:
+An example `.typos.toml`:
 
-```json
-{
-  "**/*.{js,jsx,ts,tsx}": [
-    "oxlint --fix --no-error-on-unmatched-pattern",
-    "oxfmt --no-error-on-unmatched-pattern"
-  ],
-  "**/*.{css,html,json,yaml,yml,md}": "oxfmt --no-error-on-unmatched-pattern"
-}
+```toml
+[commands]
+"**/*.{js,jsx,ts,tsx}" = [
+  "oxlint --fix --no-error-on-unmatched-pattern",
+  "oxfmt --no-error-on-unmatched-pattern",
+]
+"**/*.{css,html,json,yaml,yml,md}" = "oxfmt --no-error-on-unmatched-pattern"
 ```
+
+Each key is a glob, relative to the folder the file is in, and its value is one
+command or a list of them, run in order until one fails. Any key outside
+`[commands]` is an error, which `typos doctor` reports.
 
 `oxlint` and `oxfmt` exit nonzero when every file they are given is ignored
 by their own config, which is common here because `typos` often passes a
@@ -133,7 +136,7 @@ echo '{"tool_name":"Write","tool_input":{"file_path":"src/index.ts"}}' \
 
 ```sh
 echo '{"tool_name":"Write","tool_input":{"file_path":"src/index.ts"}}' \
-  | typos --config ./.nano-staged.json
+  | typos --config ./.typos.toml
 ```
 
 `typos doctor` reports what `typos` resolves from the current directory, and
@@ -146,7 +149,7 @@ version:  263d957
 git:      /run/current-system/sw/bin/git (PATH)
 markers:  /home/you/.cache/typos
 worktree: /home/you/work/my-repo
-config:   /home/you/work/my-repo/.nano-staged.json
+config:   /home/you/work/my-repo/.typos.toml
 commands: "oxfmt": /home/you/work/my-repo/node_modules/.bin/oxfmt
           "oxlint --fix": /home/you/work/my-repo/node_modules/.bin/oxlint
 hooks:    /home/you/work/my-repo/.claude/settings.json: no such file
