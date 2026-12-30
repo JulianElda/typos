@@ -1,25 +1,28 @@
-package nanostaged
+package config
 
 import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
-// projectAConfig and projectBConfig are CLAUDE.md's example
-// .nano-staged.json configs, verbatim.
-const projectAConfig = `{
-  "**/*.{js,jsx,ts,tsx}": ["oxlint --fix", "oxfmt"],
-  "**/*.{css,html,json,yaml,yml,md}": "oxfmt",
-  "**/*.svelte": ["bunx eslint --fix", "oxfmt"]
-}`
+// projectAConfig and projectBConfig cover both value shapes and both ways
+// of writing a single-extension glob.
+const projectAConfig = `
+[commands]
+"**/*.{js,jsx,ts,tsx}" = ["oxlint --fix", "oxfmt"]
+"**/*.{css,html,json,yaml,yml,md}" = "oxfmt"
+"**/*.svelte" = ["bunx eslint --fix", "oxfmt"]
+`
 
-const projectBConfig = `{
-  "**/*.{js,jsx,ts,tsx}": ["oxlint --fix", "oxfmt"],
-  "**/*.{css,html,json,yaml,yml,md}": "oxfmt",
-  "**/*.{svelte}": ["oxlint --fix", "oxfmt"]
-}`
+const projectBConfig = `
+[commands]
+"**/*.{js,jsx,ts,tsx}" = ["oxlint --fix", "oxfmt"]
+"**/*.{css,html,json,yaml,yml,md}" = "oxfmt"
+"**/*.{svelte}" = ["oxlint --fix", "oxfmt"]
+`
 
 func writeFile(t *testing.T, path, contents string) {
 	t.Helper()
@@ -33,7 +36,7 @@ func writeFile(t *testing.T, path, contents string) {
 
 func TestFind_NestedBelowConfig(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, ConfigFileName), projectAConfig)
+	writeFile(t, filepath.Join(root, FileName), projectAConfig)
 
 	nested := filepath.Join(root, "src", "components")
 	if err := os.MkdirAll(nested, 0o755); err != nil {
@@ -44,7 +47,7 @@ func TestFind_NestedBelowConfig(t *testing.T) {
 	if !ok {
 		t.Fatal("Find() ok = false, want true")
 	}
-	want := filepath.Join(root, ConfigFileName)
+	want := filepath.Join(root, FileName)
 	if path != want {
 		t.Errorf("Find() path = %q, want %q", path, want)
 	}
@@ -52,13 +55,13 @@ func TestFind_NestedBelowConfig(t *testing.T) {
 
 func TestFind_AtStartingDir(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, ConfigFileName), projectAConfig)
+	writeFile(t, filepath.Join(root, FileName), projectAConfig)
 
 	path, ok := Find(root)
 	if !ok {
 		t.Fatal("Find() ok = false, want true")
 	}
-	want := filepath.Join(root, ConfigFileName)
+	want := filepath.Join(root, FileName)
 	if path != want {
 		t.Errorf("Find() path = %q, want %q", path, want)
 	}
@@ -78,7 +81,7 @@ func TestFind_NoneFound(t *testing.T) {
 
 func TestLoad_MixedStringAndArrayValues(t *testing.T) {
 	root := t.TempDir()
-	path := filepath.Join(root, ConfigFileName)
+	path := filepath.Join(root, FileName)
 	writeFile(t, path, projectAConfig)
 
 	config, err := Load(path)
@@ -96,29 +99,46 @@ func TestLoad_MixedStringAndArrayValues(t *testing.T) {
 	}
 }
 
-func TestLoad_MalformedJSON(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ConfigFileName)
-	writeFile(t, path, `{not json`)
+func TestLoad_Invalid(t *testing.T) {
+	tests := []struct {
+		name     string
+		contents string
+		want     string
+	}{
+		{name: "malformed TOML", contents: "[commands\n", want: "toml: line "},
+		{name: "number as command", contents: "[commands]\n\"**/*.ts\" = 1\n", want: "**/*.ts: value must be a string or an array of strings"},
+		{name: "number in command list", contents: "[commands]\n\"**/*.ts\" = [\"oxfmt\", 1]\n", want: "**/*.ts: value must be a string or an array of strings"},
+		{name: "table as command", contents: "[commands.src]\n\"**/*.ts\" = \"oxfmt\"\n", want: "src: value must be a string or an array of strings"},
+		{name: "misspelt table", contents: "[command]\n\"**/*.ts\" = \"oxfmt\"\n", want: `unknown key "command`},
+		{name: "pattern outside the table", contents: "\"**/*.ts\" = \"oxfmt\"\n", want: "unknown key"},
+	}
 
-	if _, err := Load(path); err == nil {
-		t.Fatal("Load() error = nil, want an error for malformed JSON")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Load(writeConfig(t, tt.contents))
+			if err == nil {
+				t.Fatal("Load() error = nil, want an error")
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Load() error = %q, want it to contain %q", err, tt.want)
+			}
+		})
 	}
 }
 
-func TestLoad_InvalidValueType(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, ConfigFileName)
-	writeFile(t, path, `{"**/*.ts": 1}`)
-
-	if _, err := Load(path); err == nil {
-		t.Fatal("Load() error = nil, want an error for a non-string/array value")
+func TestLoad_EmptyFileHasNoCommands(t *testing.T) {
+	config, err := Load(writeConfig(t, ""))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if len(config) != 0 {
+		t.Errorf("Load() = %#v, want no commands", config)
 	}
 }
 
 func TestDiscover_Found(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, ConfigFileName), projectAConfig)
+	writeFile(t, filepath.Join(root, FileName), projectAConfig)
 	nested := filepath.Join(root, "src")
 	if err := os.MkdirAll(nested, 0o755); err != nil {
 		t.Fatalf("MkdirAll() error = %v", err)
@@ -131,7 +151,7 @@ func TestDiscover_Found(t *testing.T) {
 	if !ok {
 		t.Fatal("Discover() ok = false, want true")
 	}
-	if want := filepath.Join(root, ConfigFileName); path != want {
+	if want := filepath.Join(root, FileName); path != want {
 		t.Errorf("Discover() path = %q, want %q", path, want)
 	}
 	if len(config) != 3 {
@@ -260,11 +280,11 @@ func TestConfig_Match_MultipleFilesAreGroupedPerPattern(t *testing.T) {
 	}
 }
 
-// writeConfig writes contents to a fresh temp dir's .nano-staged.json and
+// writeConfig writes contents to a fresh temp dir's .typos.toml and
 // returns the config file's path.
 func writeConfig(t *testing.T, contents string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), ConfigFileName)
+	path := filepath.Join(t.TempDir(), FileName)
 	writeFile(t, path, contents)
 	return path
 }

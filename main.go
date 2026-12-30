@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"github.com/JulianElda/typos/internal/changes"
+	"github.com/JulianElda/typos/internal/config"
 	"github.com/JulianElda/typos/internal/hook"
-	"github.com/JulianElda/typos/internal/nanostaged"
 	"github.com/JulianElda/typos/internal/runner"
 )
 
@@ -37,8 +37,8 @@ var version string
 
 func main() {
 	var configPath string
-	flag.StringVar(&configPath, "c", "", "path to .nano-staged.json (skips auto-discovery)")
-	flag.StringVar(&configPath, "config", "", "path to .nano-staged.json (skips auto-discovery)")
+	flag.StringVar(&configPath, "c", "", "path to .typos.toml (skips auto-discovery)")
+	flag.StringVar(&configPath, "config", "", "path to .typos.toml (skips auto-discovery)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 
@@ -137,13 +137,13 @@ func doctor(w io.Writer, dir string) int {
 // commands resolves to. ok is false if the config doesn't load or a command
 // doesn't resolve; finding no config at all is fine.
 func reportConfig(w io.Writer, dir string) (ok bool) {
-	configPath, found := nanostaged.Find(dir)
+	configPath, found := config.Find(dir)
 	if !found {
 		reportLine(w, "config", "none found")
 		return true
 	}
 
-	config, err := nanostaged.Load(configPath)
+	cfg, err := config.Load(configPath)
 	if err != nil {
 		reportLine(w, "config", configPath+": "+err.Error())
 		return false
@@ -151,7 +151,7 @@ func reportConfig(w io.Writer, dir string) (ok bool) {
 	reportLine(w, "config", configPath)
 
 	var commands []string
-	for _, chain := range config {
+	for _, chain := range cfg {
 		commands = append(commands, chain...)
 	}
 	slices.Sort(commands)
@@ -242,10 +242,10 @@ const maxBashChangedFiles = 20
 const staleMarkerAge = 7 * 24 * time.Hour
 
 // run reads a tool hook payload from r, lints/formats the file(s) it
-// changed against their repo's .nano-staged.json if applicable, and
+// changed against their repo's .typos.toml if applicable, and
 // returns the process exit code. A failing command's output is written to
 // stderr. configPathOverride, if non-empty, is used verbatim instead of
-// auto-discovering the nearest .nano-staged.json.
+// auto-discovering the nearest .typos.toml.
 //
 // Write/Edit/MultiEdit payloads name their file directly. Bash payloads
 // don't, so a PreToolUse Bash payload records the call's start time and
@@ -375,7 +375,7 @@ func sweep(dir string, payload hook.Payload, stderr io.Writer, configPathOverrid
 func sessionMarkerID(sessionID string) string { return "session-" + sessionID }
 func sweepMarkerID(sessionID string) string   { return "sweep-" + sessionID }
 
-// lint groups files by the .nano-staged.json that applies to each (the
+// lint groups files by the .typos.toml that applies to each (the
 // override, or the nearest one found walking up from the file) and runs
 // every matched command chain, with each group's matching files appended
 // to its commands in one spawn. Files with no config, no parseable config
@@ -386,7 +386,7 @@ func lint(files []string, stderr io.Writer, configPathOverride string) int {
 	for _, file := range files {
 		configPath := configPathOverride
 		if configPath == "" {
-			found, ok := nanostaged.Find(filepath.Dir(file))
+			found, ok := config.Find(filepath.Dir(file))
 			if !ok {
 				continue
 			}
@@ -400,13 +400,13 @@ func lint(files []string, stderr io.Writer, configPathOverride string) int {
 
 	exitCode := 0
 	for _, configPath := range configPaths {
-		config, err := nanostaged.Load(configPath)
+		cfg, err := config.Load(configPath)
 		if err != nil {
 			continue
 		}
 
 		repoRoot := filepath.Dir(configPath)
-		groups, err := config.Match(repoRoot, filesByConfig[configPath]...)
+		groups, err := cfg.Match(repoRoot, filesByConfig[configPath]...)
 		if err != nil || len(groups) == 0 {
 			continue
 		}

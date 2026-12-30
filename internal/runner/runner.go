@@ -1,4 +1,4 @@
-// Package runner tokenizes and executes .nano-staged.json command chains
+// Package runner tokenizes and executes .typos.toml command chains
 // against matched files, replicating nano-staged's own execution
 // semantics — see CLAUDE.md for the full design.
 package runner
@@ -18,7 +18,7 @@ import (
 
 	"github.com/mattn/go-shellwords"
 
-	"github.com/JulianElda/typos/internal/nanostaged"
+	"github.com/JulianElda/typos/internal/config"
 )
 
 // Tokenize shell-word tokenizes a command string, e.g. `"oxlint --fix"` ->
@@ -91,14 +91,14 @@ type CommandFailure struct {
 // matched-group order (which is deterministic — sorted by pattern — even
 // though the groups themselves run concurrently). It is empty if every
 // group's chain succeeded.
-func Run(ctx context.Context, groups []nanostaged.MatchedGroup, repoRoot string, timeout time.Duration) []*CommandFailure {
+func Run(ctx context.Context, groups []config.MatchedGroup, repoRoot string, timeout time.Duration) []*CommandFailure {
 	env := commandEnv(repoRoot)
 
 	failures := make([]*CommandFailure, len(groups))
 	var wg sync.WaitGroup
 	for i, group := range groups {
 		wg.Add(1)
-		go func(i int, group nanostaged.MatchedGroup) {
+		go func(i int, group config.MatchedGroup) {
 			defer wg.Done()
 			failures[i] = runGroup(ctx, group, repoRoot, env, timeout)
 		}(i, group)
@@ -145,7 +145,7 @@ func Resolve(command, repoRoot string) (string, error) {
 
 // runGroup runs one matched group's commands sequentially, stopping at
 // the first failure.
-func runGroup(ctx context.Context, group nanostaged.MatchedGroup, repoRoot string, env []string, timeout time.Duration) *CommandFailure {
+func runGroup(ctx context.Context, group config.MatchedGroup, repoRoot string, env []string, timeout time.Duration) *CommandFailure {
 	for _, command := range group.Commands {
 		if failure := runCommand(ctx, group.Pattern, command, group.Files, repoRoot, env, timeout); failure != nil {
 			return failure

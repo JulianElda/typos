@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/JulianElda/typos/internal/nanostaged"
+	"github.com/JulianElda/typos/internal/config"
 )
 
 func TestTokenize(t *testing.T) {
@@ -134,7 +134,7 @@ func onlyFailure(t *testing.T, failures []*CommandFailure) *CommandFailure {
 func TestRun_AllCommandsSucceed(t *testing.T) {
 	repoRoot := t.TempDir()
 	ok := writeScript(t, repoRoot, "ok.sh", "exit 0\n")
-	groups := []nanostaged.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{ok}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
+	groups := []config.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{ok}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
 
 	if failures := Run(context.Background(), groups, repoRoot, time.Second); len(failures) != 0 {
 		t.Errorf("Run() = %#v, want no failures", failures)
@@ -144,7 +144,7 @@ func TestRun_AllCommandsSucceed(t *testing.T) {
 func TestRun_CapturesExitCodeAndStderrOutput(t *testing.T) {
 	repoRoot := t.TempDir()
 	failing := writeScript(t, repoRoot, "fail.sh", "echo boom >&2\nexit 3\n")
-	groups := []nanostaged.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{failing}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
+	groups := []config.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{failing}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
 
 	failure := onlyFailure(t, Run(context.Background(), groups, repoRoot, time.Second))
 	if failure.ExitCode != 3 {
@@ -164,7 +164,7 @@ func TestRun_CapturesStdoutOutput(t *testing.T) {
 	// the failing command actually used.
 	repoRoot := t.TempDir()
 	failing := writeScript(t, repoRoot, "fail.sh", "echo diagnostic-on-stdout\nexit 1\n")
-	groups := []nanostaged.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{failing}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
+	groups := []config.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{failing}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
 
 	failure := onlyFailure(t, Run(context.Background(), groups, repoRoot, time.Second))
 	if !strings.Contains(failure.Output, "diagnostic-on-stdout") {
@@ -177,7 +177,7 @@ func TestRun_BailsOnFirstFailureWithinGroup(t *testing.T) {
 	failing := writeScript(t, repoRoot, "fail.sh", "exit 1\n")
 	marker := filepath.Join(repoRoot, "marker")
 	second := writeScript(t, repoRoot, "second.sh", "touch "+marker+"\n")
-	groups := []nanostaged.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{failing, second}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
+	groups := []config.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{failing, second}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
 
 	failure := onlyFailure(t, Run(context.Background(), groups, repoRoot, time.Second))
 	if failure.Command != failing {
@@ -195,7 +195,7 @@ func TestRun_ReturnsEveryGroupsFailureInOrder(t *testing.T) {
 	slowFail := writeScript(t, repoRoot, "slow-fail.sh", "sleep 0.1\nexit 1\n")
 	fail := writeScript(t, repoRoot, "fail.sh", "exit 1\n")
 	files := []string{filepath.Join(repoRoot, "a.ts")}
-	groups := []nanostaged.MatchedGroup{
+	groups := []config.MatchedGroup{
 		{Pattern: "a", Commands: []string{slowFail}, Files: files},
 		{Pattern: "b", Commands: []string{ok}, Files: files},
 		{Pattern: "c", Commands: []string{fail}, Files: files},
@@ -213,7 +213,7 @@ func TestRun_ReturnsEveryGroupsFailureInOrder(t *testing.T) {
 func TestRun_GroupsRunConcurrently(t *testing.T) {
 	repoRoot := t.TempDir()
 	slow := writeScript(t, repoRoot, "slow.sh", "sleep 0.2\n")
-	groups := []nanostaged.MatchedGroup{
+	groups := []config.MatchedGroup{
 		{Pattern: "**/*.ts", Commands: []string{slow}, Files: []string{filepath.Join(repoRoot, "a.ts")}},
 		{Pattern: "**/*.css", Commands: []string{slow}, Files: []string{filepath.Join(repoRoot, "a.ts")}},
 	}
@@ -232,7 +232,7 @@ func TestRun_AppendsFilesAsTrailingArgsUnderRepoRootCwd(t *testing.T) {
 	echoArgs := writeScript(t, repoRoot, "echo-args.sh", `printf '%s\n' "$@" > out.txt`+"\n")
 	a := filepath.Join(repoRoot, "a.ts")
 	b := filepath.Join(repoRoot, "b.ts")
-	groups := []nanostaged.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{echoArgs + " --fix"}, Files: []string{a, b}}}
+	groups := []config.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{echoArgs + " --fix"}, Files: []string{a, b}}}
 
 	if failures := Run(context.Background(), groups, repoRoot, time.Second); len(failures) != 0 {
 		t.Fatalf("Run() = %#v, want no failures", failures)
@@ -254,7 +254,7 @@ func TestRun_PrependsNodeModulesBinToPATH(t *testing.T) {
 		t.Fatalf("MkdirAll() error = %v", err)
 	}
 	writeScript(t, binDir, "fakelint", "exit 0\n")
-	groups := []nanostaged.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{"fakelint"}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
+	groups := []config.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{"fakelint"}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
 
 	if failures := Run(context.Background(), groups, repoRoot, time.Second); len(failures) != 0 {
 		t.Errorf("Run() = %#v, want no failures (fakelint should resolve via the prepended PATH)", failures)
@@ -264,7 +264,7 @@ func TestRun_PrependsNodeModulesBinToPATH(t *testing.T) {
 func TestRun_TimeoutAbortsTheCommand(t *testing.T) {
 	repoRoot := t.TempDir()
 	slow := writeScript(t, repoRoot, "slow.sh", "sleep 1\n")
-	groups := []nanostaged.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{slow}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
+	groups := []config.MatchedGroup{{Pattern: "**/*.ts", Commands: []string{slow}, Files: []string{filepath.Join(repoRoot, "a.ts")}}}
 
 	onlyFailure(t, Run(context.Background(), groups, repoRoot, 50*time.Millisecond))
 }
